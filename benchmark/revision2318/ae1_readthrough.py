@@ -68,7 +68,7 @@ def main():
     ptr, size = ctypes.c_void_p, ctypes.c_size_t
     for name, types, ret in [
         ("hkv_create", [size], ptr),
-        ("hkv_readthrough", [ptr, size, ptr, ptr, ptr, ptr], ctypes.c_int),
+        ("hkv_readthrough", [ptr, size, ptr, ptr, ptr, ptr, ctypes.c_bool], ctypes.c_int),
         ("hkv_backing_to_cpu", [ptr, size], ctypes.c_int),
         ("hkv_managed_info", [ptr], ctypes.c_int),
         ("hkv_bytes", [ptr], size), ("hkv_peak_bytes", [ptr], size),
@@ -113,7 +113,7 @@ def main():
                     active_keys, inverse = torch.unique(keys, sorted=True, return_inverse=True)
                 assert lib.hkv_readthrough(
                     cache, active_keys.numel(), active_keys.data_ptr(), backing.data_ptr(),
-                    values.data_ptr(), found.data_ptr(),
+                    values.data_ptr(), found.data_ptr(), args.dedup,
                 ) == 0, lib.hkv_error()
                 if args.dedup:
                     result = values[:active_keys.numel()].index_select(0, inverse).cpu()

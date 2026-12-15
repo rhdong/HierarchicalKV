@@ -103,13 +103,13 @@ const char* hkv_error() { return error.c_str(); }
 // Refresh all requested keys after the lookup; batch tie ordering remains a
 // documented difference from native TBE's prefetch-time LRU update.
 int hkv_readthrough(void* c, size_t n, K* keys, const V* backing, V* out,
-                    bool* found) {
+                    bool* found, bool unique) {
   try {
     auto& t = static_cast<Cache*>(c)->table;
     t.find(n, keys, out, found, nullptr, 0);
     gather_missing<<<(n * 32 + 255) / 256, 256>>>(n, keys, backing, found, out);
     CUDA_CHECK(cudaGetLastError());
-    t.insert_or_assign(n, keys, out, nullptr, 0, false);
+    t.insert_or_assign(n, keys, out, nullptr, 0, unique);
     CUDA_CHECK(cudaDeviceSynchronize());
     return 0;
   } catch (const std::exception& e) {

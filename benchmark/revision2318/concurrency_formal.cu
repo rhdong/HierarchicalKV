@@ -540,6 +540,16 @@ void run_workload(const char* mode_name, const WorkloadMix& mix) {
       errors, INIT_CAPACITY, table->size(0));
   fflush(stdout);
   if (errors) throw std::runtime_error("read values mismatch");
+  // Preserve individual observations and worker grouping for quantile audits.
+  // This output is after both the service timer and the quiescent audit.
+  for (size_t tid = 0; tid < results.size(); ++tid) {
+    const auto& r = results[tid];
+    printf("LATENCY_US,tid=%zu,role=%d,worker_s=%.9f,samples=", tid, int(r.op),
+           r.elapsed_s);
+    for (size_t i = 0; i < r.batch_us.size(); ++i)
+      printf("%s%.6f", i ? ";" : "", r.batch_us[i]);
+    printf("\n");
+  }
   /* CSV output to stdout */
   printf("%s,%s,%d,%zu,%.6f,%.6f,%zu,%.6f,%zu,%.6f,%zu,%.6f\n", mode_name,
          mix.name, total_threads, total_ops, max_thread_time, agg_throughput,

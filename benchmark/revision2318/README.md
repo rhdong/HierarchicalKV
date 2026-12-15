@@ -81,7 +81,7 @@ misses. Stream events include in-stream lock work and launch gaps; they are not
 isolated pure-kernel timings. A CPU quality-only random two-choice control uses GPU-generated native hashes; its timing is not compared with GPU implementations. Complete transient physical memory accounting remains open.
 
 `ae1_readthrough.py --dedup` additionally tests GPU batch deduplication and
-complete-output expansion. Stage markers on stderr separate import, each service
+complete-output expansion, with the verified unique-key dispatch enabled. Stage markers on stderr separate import, each service
 call and final native-object hashing. A process timeout remains a failure, with
 its exact last stage retained.
 
@@ -93,3 +93,7 @@ and full returned hit vector. Pass a load factor below 1, optional query seed an
 `mixed` for 25% known misses. The combined figure sums two synchronized device
 phases; it is not a complete CPU-return service time. One process is one independent
 run; warmups inside it do not increase independent N.
+
+The mixed driver emits every per-worker latency observation after timing so
+quantiles can be rechecked without treating within-process calls as independent
+runs. Worker service times and realized hit counts remain part of each raw run.

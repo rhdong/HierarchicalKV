@@ -290,7 +290,8 @@ void run_cuco(float target_lf) {
       }
       if (map.size() != target_n)
         throw std::runtime_error("actual occupancy mismatch");
-      std::cout << "CUCO_PHASES,query_seed=" << QUERY_SEED
+      std::cout << std::setprecision(12)
+                << "CUCO_PHASES,query_seed=" << QUERY_SEED
                 << ",mixed_query=" << MIXED_QUERY
                 << ",key_seconds=" << key_seconds
                 << ",gather_seconds=" << gather_seconds
