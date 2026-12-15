@@ -2,6 +2,7 @@
 #include <cstring>
 #include <iostream>
 #include <map>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -49,6 +50,54 @@ struct CountAllocator : DefaultAllocator {
 constexpr size_t DIM = 32, CAP = 16384;
 static size_t BUCKET = 128;
 static uint64_t QUERY_SEED = 12345;
+__global__ void reference_hashes(K* hashes, size_t n) {
+  size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) hashes[i] = Murmur3HashDevice(K(i));
+}
+// Quality-only CPU control using the exact GPU hash. This intentionally picks
+// one of the two candidate buckets randomly, without load/score selection.
+// Its execution time is never compared with a GPU implementation.
+std::pair<size_t, size_t> random_reference(
+    const std::vector<K>& trace, const std::vector<K>& query,
+    const std::vector<std::pair<S, K>>& rank, uint64_t seed) {
+  K* device_hashes;
+  CUDA_CHECK(cudaMalloc(&device_hashes, CAP * 10 * sizeof(K)));
+  reference_hashes<<<(CAP * 10 + 255) / 256, 256>>>(device_hashes, CAP * 10);
+  std::vector<K> hashes(CAP * 10);
+  CUDA_CHECK(cudaMemcpy(hashes.data(), device_hashes, hashes.size() * sizeof(K),
+                        cudaMemcpyDeviceToHost));
+  CUDA_CHECK(cudaFree(device_hashes));
+  std::vector<std::vector<std::pair<S, K>>> buckets(CAP / 128);
+  std::mt19937_64 rng(seed);
+  S score = 0;
+  for (K key : trace) {
+    ++score;
+    size_t first = uint32_t(hashes[key]) % buckets.size();
+    size_t second = uint32_t(hashes[key] >> 32) % buckets.size();
+    if (first == second) second = (second + 1) % buckets.size();
+    bool present = false;
+    for (size_t candidate : {first, second})
+      for (auto& entry : buckets[candidate])
+        if (entry.second == key) {
+          entry.first = score;
+          present = true;
+        }
+    if (present) continue;
+    auto& bucket = buckets[(rng() & 1) ? first : second];
+    if (bucket.size() < 128)
+      bucket.push_back({score, key});
+    else
+      *std::min_element(bucket.begin(), bucket.end()) = {score, key};
+  }
+  std::set<K> resident;
+  for (const auto& bucket : buckets)
+    for (const auto& entry : bucket) resident.insert(entry.second);
+  size_t hits = 0, retained = 0;
+  for (K key : query) hits += resident.count(key);
+  for (size_t i = 0; i < std::min(CAP, rank.size()); ++i)
+    retained += resident.count(rank[i].second);
+  return {hits, retained};
+}
 __global__ void return_misses(size_t n, const K* keys, const bool* found,
                               const V* backing, V* values) {
   size_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -160,8 +209,11 @@ void run(TableMode mode, bool quality, uint64_t seed) {
     auto api_begin = std::chrono::steady_clock::now();
     CUDA_CHECK(cudaEventRecord(begin));
     if constexpr (Policy == EvictStrategy::kCustomized) {
-      t.template insert_or_assign_impl<EvictStrategy::kCustomized>(
-          batch.size(), b.k, b.v, b.s, 0, true, false, d_out);
+      if (BUCKET == 128)
+        t.template insert_or_assign_impl<EvictStrategy::kCustomized>(
+            batch.size(), b.k, b.v, b.s, 0, true, false, d_out);
+      else
+        t.insert_or_assign(batch.size(), b.k, b.v, b.s, 0, true);
     } else
       t.insert_or_assign(batch.size(), b.k, b.v, nullptr, 0, true);
     CUDA_CHECK(cudaEventRecord(end));
@@ -174,13 +226,15 @@ void run(TableMode mode, bool quality, uint64_t seed) {
                  .count();
     ++submissions;
     if constexpr (Policy == EvictStrategy::kCustomized) {
-      std::vector<OccupyResult> outcomes(batch.size());
-      CUDA_CHECK(cudaMemcpy(outcomes.data(), d_out,
-                            outcomes.size() * sizeof(OccupyResult),
-                            cudaMemcpyDeviceToHost));
-      for (auto r : outcomes) {
-        evicts += r == OccupyResult::EVICT;
-        refused += r == OccupyResult::REFUSED;
+      if (BUCKET == 128) {
+        std::vector<OccupyResult> outcomes(batch.size());
+        CUDA_CHECK(cudaMemcpy(outcomes.data(), d_out,
+                              outcomes.size() * sizeof(OccupyResult),
+                              cudaMemcpyDeviceToHost));
+        for (auto r : outcomes) {
+          evicts += r == OccupyResult::EVICT;
+          refused += r == OccupyResult::REFUSED;
+        }
       }
     }
     if (logical == CAP) {
@@ -276,12 +330,13 @@ void run(TableMode mode, bool quality, uint64_t seed) {
   for (K k : prefill) evicted_prefill += !actual.count(k);
   require(evicted_prefill > 0, "no proven eviction of prefill keys");
   if constexpr (Policy == EvictStrategy::kCustomized)
-    require(evicts > 0, "no actual EVICT outcome");
+    if (BUCKET == 128) require(evicts > 0, "no actual EVICT outcome");
   size_t after_free, after_total;
   CUDA_CHECK(cudaMemGetInfo(&after_free, &after_total));
   require(
       before_free >= after_free && before_free - after_free <= 64 * 1024 * 1024,
       "64MiB device allocation envelope exceeded");
+  auto random = random_reference(trace, q, rank, seed + 1000003);
   std::cout
       << "{\"phase\":\""
       << (quality ? "ae3_manybucket_ordered_segments" : "duplicate_small_table")
@@ -299,7 +354,14 @@ void run(TableMode mode, bool quality, uint64_t seed) {
       << ",\"actual_pure_hbm\":true,\"write_service_wall_seconds\":" << seconds
       << ",\"write_service_keys_per_s\":" << (logical - CAP) / seconds
       << ",\"timed_logical_requests\":" << logical - CAP
-      << ",\"explicit_evictions\":" << evicts << ",\"refused\":" << refused
+      << ",\"explicit_evictions\":"
+      << ((Policy == EvictStrategy::kCustomized && BUCKET == 128)
+              ? std::to_string(evicts)
+              : "null")
+      << ",\"refused\":"
+      << ((Policy == EvictStrategy::kCustomized && BUCKET == 128)
+              ? std::to_string(refused)
+              : "null")
       << ",\"prefill_keys_evicted_lower_bound\":" << evicted_prefill
       << ",\"hbm_envelope_bytes\":67108864,\"observed_device_delta_bytes\":"
       << before_free - after_free << ",\"buckets\":" << CAP / BUCKET
@@ -309,6 +371,9 @@ void run(TableMode mode, bool quality, uint64_t seed) {
       << ",\"find_api_sync_s\":" << find_s
       << ",\"snapshot_readthrough_cpu_return_s\":" << readthrough_s
       << ",\"fully_associative_latest_hits\":" << fa_hits
+      << ",\"random_two_choice_cpu_hits\":" << random.first
+      << ",\"random_two_choice_cpu_retained\":" << random.second
+      << ",\"random_control_timing_comparable\":false"
       << ",\"miss_backing_pinned_bytes\":" << CAP * 10 * DIM * sizeof(V)
       << ",\"formal_admissible\":false,\"correct\":true}" << std::endl;
   CUDA_CHECK(cudaFreeHost(backing));

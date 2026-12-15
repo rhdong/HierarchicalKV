@@ -13,6 +13,7 @@ import importlib.metadata
 import json
 import pathlib
 import resource
+import sys
 import time
 
 import numpy as np
@@ -32,7 +33,9 @@ def main():
     parser.add_argument("workload", choices=["uniform", "zipf", "shift"])
     parser.add_argument("seed", type=int)
     parser.add_argument("--steps", type=int, default=256)
+    parser.add_argument("--dedup", action="store_true", help="Deduplicate HKV batch on GPU before service, and expand complete returns")
     args = parser.parse_args()
+    print("phase=imports_done", file=sys.stderr, flush=True)
     assert torch.cuda.get_device_name(0) == "NVIDIA H100 NVL"
     torch.set_num_threads(1)
     torch.cuda.init()
@@ -86,6 +89,7 @@ def main():
     offsets = torch.arange(n + 1, dtype=torch.int64, device="cuda")
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
+    print("phase=ready", file=sys.stderr, flush=True)
     stats, prior, evictions = [], set(), 0
     with torch.no_grad():
         for step, raw in enumerate(traces):
@@ -99,17 +103,27 @@ def main():
             reset_s = time.perf_counter() - reset_start
             before = set(native.lxu_cache_state.cpu().flatten().tolist()) - {-1}
             torch.cuda.synchronize()
+            print(f"phase=service_begin step={step}", file=sys.stderr, flush=True)
             start = time.perf_counter()
             if args.arm == "tbe":
                 result = native(native_keys, offsets).cpu()
             else:
+                active_keys = keys
+                if args.dedup:
+                    active_keys, inverse = torch.unique(keys, sorted=True, return_inverse=True)
                 assert lib.hkv_readthrough(
-                    cache, n, keys.data_ptr(), backing.data_ptr(), values.data_ptr(),
-                    found.data_ptr(),
+                    cache, active_keys.numel(), active_keys.data_ptr(), backing.data_ptr(),
+                    values.data_ptr(), found.data_ptr(),
                 ) == 0, lib.hkv_error()
-                result = values.cpu()
+                if args.dedup:
+                    result = values[:active_keys.numel()].index_select(0, inverse).cpu()
+                    found_for_request = found[:active_keys.numel()].index_select(0, inverse)
+                else:
+                    result = values.cpu()
+                    found_for_request = found
             torch.cuda.synchronize()
             service_s = time.perf_counter() - start
+            print(f"phase=service_end step={step}", file=sys.stderr, flush=True)
             expected = cpu_keys[:, None] * dim + torch.arange(dim)[None, :]
             assert torch.equal(result, expected.float()), "complete output mismatch"
             if args.arm == "tbe":
@@ -117,7 +131,7 @@ def main():
                 misses = sum(int(k) not in before for k in cpu_keys)
                 evictions += len(before - after)
             else:
-                misses = int((~found).sum())
+                misses = int((~found_for_request).sum())
                 count = lib.hkv_export(cache, ek.numel(), ek.data_ptr(), ev.data_ptr(), es.data_ptr())
                 after = set(ek[:count].cpu().tolist())
                 evictions += len(prior - after)
@@ -126,6 +140,7 @@ def main():
                               occupancy=len(after), service_s=service_s,
                               backing_reset_s=reset_s, correct=True))
     assert evictions > 0 and sum(s["pre_call_misses"] for s in stats) > 0
+    print("phase=hash_objects", file=sys.stderr, flush=True)
     loaded = {}
     for line in pathlib.Path("/proc/self/maps").read_text().splitlines():
         fields = line.split()
@@ -134,9 +149,10 @@ def main():
             if filename.startswith("/") and any(x in filename for x in ("fbgemm", "libhkv2318", "libcudart")):
                 if filename not in loaded and pathlib.Path(filename).is_file():
                     loaded[filename] = digest(filename)
+                    print("phase=hashed_object name=" + pathlib.Path(filename).name, file=sys.stderr, flush=True)
     output = dict(
         phase="AE1_common_uvm_readthrough", arm=args.arm, workload=args.workload,
-        seed=args.seed, independent_N=1, trace_sha256=trace_hash,
+        seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
         requests=args.steps * n, cache_rows=tables * rows,
         cache_payload_bytes=tables * rows * dim * 4,
         backing_bytes=backing.numel() * 4, backing_type="native TBE managed UVM",

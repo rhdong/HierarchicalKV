@@ -78,5 +78,18 @@ event time, API plus synchronization time, pinned-backing miss service and full
 CPU output checks. The fully associative reference uses last logical write order,
 not native device-clock order. Query service reads a frozen cache without filling
 misses. Stream events include in-stream lock work and launch gaps; they are not
-isolated pure-kernel timings. Random bucket selection and complete transient
-physical memory accounting remain open controls.
+isolated pure-kernel timings. A CPU quality-only random two-choice control uses GPU-generated native hashes; its timing is not compared with GPU implementations. Complete transient physical memory accounting remains open.
+
+`ae1_readthrough.py --dedup` additionally tests GPU batch deduplication and
+complete-output expansion. Stage markers on stderr separate import, each service
+call and final native-object hashing. A process timeout remains a failure, with
+its exact last stage retained.
+
+`build_cuco.sh OUT CUCO_SOURCE CCCL_SOURCE` builds the optional dictionary
+adapter using explicitly selected dependency trees. It records their Git SHAs.
+The adapter removes the historical CPU index conversion, reports separate device
+lookup and gather phases, and verifies actual capacity, occupancy, every hit mask
+and full returned hit vector. Pass a load factor below 1, optional query seed and
+`mixed` for 25% known misses. The combined figure sums two synchronized device
+phases; it is not a complete CPU-return service time. One process is one independent
+run; warmups inside it do not increase independent N.
