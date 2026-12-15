@@ -110,3 +110,10 @@ nor a demonstration of heat-based placement. Run only as a named allocated job.
 The AE1 memory probe records RSS before final identity hashing as well as the
 whole-process peak. Hashing is streamed in bounded blocks. Older observations
 that recorded RSS only after whole-file hashing keep their original scope.
+
+`ae1_contract_reference.py WORKLOAD SEED` provides fully associative batch-LRU
+and serial-LRU quality controls for the exact 128-batch AE1 request generator.
+Match its emitted trace SHA256 against each GPU run before comparing counts.
+Pre-call request misses and serial within-call misses are different metrics.
+These CPU controls define explicit semantics; they are neither native set/hash
+oracles nor hit-rate upper bounds, and add no independent GPU runs.
