@@ -26,4 +26,5 @@ for target in gpu_pilot ae3_manybucket concurrency_revision_full concurrency_for
   "$nvcc" "${flags[@]}" "$src/$target.cu" -o "$out/$target"
 done
 "$nvcc" "${flags[@]}" -Xcompiler=-fPIC --shared "$src/hkv_bridge.cu" -o "$out/libhkv2318.so"
+"$nvcc" "${flags[@]}" -Xcompiler=-fPIC --shared "$src/hkv_epoch_bridge.cu" -o "$out/libhkv2318_epoch.so"
 printf '%s\n' "$core" > "$out/core-revision.txt"

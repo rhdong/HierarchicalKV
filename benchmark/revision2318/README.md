@@ -117,3 +117,11 @@ Match its emitted trace SHA256 against each GPU run before comparing counts.
 Pre-call request misses and serial within-call misses are different metrics.
 These CPU controls define explicit semantics; they are neither native set/hash
 oracles nor hit-rate upper bounds, and add no independent GPU runs.
+
+`ae1_batch_epoch.py` is a separate policy control. Its HKV arm requires `--dedup`
+and uses `libhkv2318_epoch.so`: customized batch scores refresh existing hits
+before any miss is admitted. The native arm checks its actual prefetch timestep.
+Both arms validate every resident score against its last requested batch. Native
+TBE associativity/hash/tie handling and HKV's corresponding choices still differ.
+Keep this cohort separate from the native device-clock kLru prototype. Mirrored
+inactive allocations and physical-peak limitations remain explicit.
