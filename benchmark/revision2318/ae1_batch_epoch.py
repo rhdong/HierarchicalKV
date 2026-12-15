@@ -98,6 +98,7 @@ def main():
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
     print("phase=ready", file=sys.stderr, flush=True)
+    native_initial_timestep = int(native.timestep)
     stats, prior, evictions = [], set(), 0
     last_epoch = {}
     request_scores = torch.empty(n, dtype=torch.int64, device="cuda")
@@ -122,7 +123,7 @@ def main():
                 active_keys = keys
                 if args.dedup:
                     active_keys, inverse = torch.unique(keys, sorted=True, return_inverse=True)
-                request_scores[:active_keys.numel()].fill_(step + 1)
+                request_scores[:active_keys.numel()].fill_(native_initial_timestep + step + 1)
                 assert lib.epoch_readthrough(
                     cache, active_keys.numel(), active_keys.data_ptr(), backing.data_ptr(),
                     values.data_ptr(), found.data_ptr(), request_scores.data_ptr(),
@@ -138,9 +139,9 @@ def main():
             print(f"phase=service_end step={step}", file=sys.stderr, flush=True)
             expected = cpu_keys[:, None] * dim + torch.arange(dim)[None, :]
             assert torch.equal(result, expected.float()), "complete output mismatch"
-            last_epoch.update((int(k), step + 1) for k in cpu_keys)
+            last_epoch.update((int(k), native_initial_timestep + step + 1) for k in cpu_keys)
             if args.arm == "tbe":
-                assert native.timestep == step + 1, "native batch timestamp differs"
+                assert native.timestep == native_initial_timestep + step + 1, "native batch timestamp differs"
                 after = set(native.lxu_cache_state.cpu().flatten().tolist()) - {-1}
                 misses = sum(int(k) not in before for k in cpu_keys)
                 evictions += len(before - after)
@@ -178,6 +179,7 @@ def main():
                     print("phase=hashed_object name=" + pathlib.Path(filename).name, file=sys.stderr, flush=True)
     output = dict(
         process_id=os.getpid(), phase="AE1_batch_epoch_control", arm=args.arm, workload=args.workload,
+        protocol_revision="batch_epoch_v2_native_initial_offset", native_initial_timestep=native_initial_timestep,
         resident_scores_checked=checked_scores, score_oracle_pass=True, score_policy="batch_epoch_pre_admission_hit_refresh",
         native_python_source_sha256=digest(inspect.getfile(type(native))),
         seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
