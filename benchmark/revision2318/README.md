@@ -97,3 +97,16 @@ run; warmups inside it do not increase independent N.
 The mixed driver emits every per-worker latency observation after timing so
 quantiles can be rechecked without treating within-process calls as independent
 runs. Worker service times and realized hit counts remain part of each raw run.
+
+`hybrid_return` is an optional large-memory correctness probe: 128 Mi slots,
+dim192, 32 GiB vector HBM budget and a 96 GiB logical value capacity. It requires
+at least 76 GiB available host memory before allocating the pinned tier. It
+populates beyond capacity and admits the scaling observation only if actual
+resident value bytes exceed the queried physical GPU HBM size. It validates
+complete CPU returns from three table regions and checks sampled value pointers
+for host/device placement. This is neither a same-size pure-HBM speed comparison
+nor a demonstration of heat-based placement. Run only as a named allocated job.
+
+The AE1 memory probe records RSS before final identity hashing as well as the
+whole-process peak. Hashing is streamed in bounded blocks. Older observations
+that recorded RSS only after whole-file hashing keep their original scope.

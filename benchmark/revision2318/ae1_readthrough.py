@@ -11,6 +11,7 @@ import ctypes
 import hashlib
 import importlib.metadata
 import json
+import os
 import pathlib
 import resource
 import sys
@@ -24,7 +25,11 @@ from native_adapter.embedding_config import create_criteo_torchrec_tables
 
 
 def digest(path):
-    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    value = hashlib.sha256()
+    with pathlib.Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
 
 
 def main():
@@ -140,6 +145,7 @@ def main():
                               occupancy=len(after), service_s=service_s,
                               backing_reset_s=reset_s, correct=True))
     assert evictions > 0 and sum(s["pre_call_misses"] for s in stats) > 0
+    service_phase_peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     print("phase=hash_objects", file=sys.stderr, flush=True)
     loaded = {}
     for line in pathlib.Path("/proc/self/maps").read_text().splitlines():
@@ -151,7 +157,7 @@ def main():
                     loaded[filename] = digest(filename)
                     print("phase=hashed_object name=" + pathlib.Path(filename).name, file=sys.stderr, flush=True)
     output = dict(
-        phase="AE1_common_uvm_readthrough", arm=args.arm, workload=args.workload,
+        process_id=os.getpid(), phase="AE1_common_uvm_readthrough", arm=args.arm, workload=args.workload,
         seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
         requests=args.steps * n, cache_rows=tables * rows,
         cache_payload_bytes=tables * rows * dim * 4,
@@ -161,6 +167,7 @@ def main():
         torch_peak_reserved=torch.cuda.max_memory_reserved(),
         torch_peak_allocated=torch.cuda.max_memory_allocated(),
         hkv_peak_bytes=lib.hkv_peak_bytes(cache),
+        service_phase_peak_rss_bytes=service_phase_peak_rss,
         process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
         misses=sum(s["pre_call_misses"] for s in stats), evictions_lower_bound=evictions,
         service_s=sum(s["service_s"] for s in stats), stats=stats,
