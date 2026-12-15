@@ -56,3 +56,27 @@ These two pilots check full outputs under misses and evictions. They differ in
 backing storage and hit refresh. Equal cache rows cannot establish equal peak
 memory. The pilots do not support a performance ranking. Report limitations,
 negative results and failed checks alongside successful runs.
+
+The revision adds three admission drivers. `ae1_readthrough.py` shares native
+managed backing between arms, resets it to CPU before each batch, and refreshes
+HKV hits through a post-find upsert. Both caches are allocated in each process;
+one is inactive. This mirrors persistent allocations but differs from standalone
+provisioning. Native associativity, refresh ordering and unbounded native transient
+allocation remain disclosed; the driver does not admit a fair speed ranking.
+
+`concurrency_formal` accepts batch, threads, dominant role, batches per worker,
+`triple|rw`, and seed. Threads must be a multiple of four. Dominant and secondary
+roles scale as 2:1:1. The R/W control holds an external reader/writer lock through
+stream completion, with internal API locking disabled. The triple-group arm uses
+the pinned library's native locking. Both verify every read and perform a full
+quiescent export/find roundtrip. These finite checks do not establish complete
+linearizability or starvation freedom. Tail sample counts must accompany p99.
+
+`ae3_tradeoff` accepts mode, policy, write seed, query seed, and bucket slots
+(128 or 256; dual requires 128). It adds an independent query seed, device stream
+event time, API plus synchronization time, pinned-backing miss service and full
+CPU output checks. The fully associative reference uses last logical write order,
+not native device-clock order. Query service reads a frozen cache without filling
+misses. Stream events include in-stream lock work and launch gaps; they are not
+isolated pure-kernel timings. Random bucket selection and complete transient
+physical memory accounting remain open controls.

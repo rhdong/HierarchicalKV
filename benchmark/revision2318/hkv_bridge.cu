@@ -51,6 +51,12 @@ struct Cache {
     table.init(o, &alloc);
   }
 };
+__global__ void gather_missing(size_t n, const K* keys, const V* backing,
+                               const bool* found, V* values) {
+  size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n * 32 && !found[i / 32])
+    values[i] = backing[keys[i / 32] * 32 + i % 32];
+}
 static std::string error;
 extern "C" {
 void* hkv_create(size_t cap) {
@@ -93,5 +99,41 @@ size_t hkv_bytes(void* c) {
   return static_cast<Cache*>(c)->alloc.current[Device];
 }
 const char* hkv_error() { return error.c_str(); }
+// Complete read-through service. Both arms use the native TBE UVM allocation.
+// Refresh all requested keys after the lookup; batch tie ordering remains a
+// documented difference from native TBE's prefetch-time LRU update.
+int hkv_readthrough(void* c, size_t n, K* keys, const V* backing, V* out,
+                    bool* found) {
+  try {
+    auto& t = static_cast<Cache*>(c)->table;
+    t.find(n, keys, out, found, nullptr, 0);
+    gather_missing<<<(n * 32 + 255) / 256, 256>>>(n, keys, backing, found, out);
+    CUDA_CHECK(cudaGetLastError());
+    t.insert_or_assign(n, keys, out, nullptr, 0, false);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    return 0;
+  } catch (const std::exception& e) {
+    error = e.what();
+    return 1;
+  }
+}
+int hkv_managed_info(void* p) {
+  cudaPointerAttributes a;
+  if (cudaPointerGetAttributes(&a, p) != cudaSuccess) return -1;
+  return int(a.type);
+}
+int hkv_backing_to_cpu(void* p, size_t bytes) {
+#if CUDART_VERSION >= 13000
+  cudaMemLocation location = {cudaMemLocationTypeHost, 0};
+  auto rc = cudaMemPrefetchAsync(p, bytes, location, 0, 0);
+#else
+  auto rc = cudaMemPrefetchAsync(p, bytes, cudaCpuDeviceId, 0);
+#endif
+  if (rc != cudaSuccess) return int(rc);
+  return int(cudaDeviceSynchronize());
+}
+size_t hkv_peak_bytes(void* c) {
+  return static_cast<Cache*>(c)->alloc.peak[Device];
+}
 void hkv_delete(void* c) { delete static_cast<Cache*>(c); }
 }

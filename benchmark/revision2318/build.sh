@@ -22,7 +22,7 @@ repo=$(git -C "$src" rev-parse --show-toplevel)
 git -C "$repo" archive "$core" include benchmark/benchmark_util.cuh | tar -xf - -C "$headers"
 flags=(-std=c++17 -O3 -arch=sm_90 -I"$headers/include" -I"$headers/benchmark" -Xcompiler=-pthread)
 nvcc=${NVCC:-nvcc}
-for target in gpu_pilot ae3_manybucket concurrency_revision_full; do
+for target in gpu_pilot ae3_manybucket concurrency_revision_full concurrency_formal ae3_tradeoff; do
   "$nvcc" "${flags[@]}" "$src/$target.cu" -o "$out/$target"
 done
 "$nvcc" "${flags[@]}" -Xcompiler=-fPIC --shared "$src/hkv_bridge.cu" -o "$out/libhkv2318.so"
