@@ -192,3 +192,29 @@ outcomes, and checks final scores, hot-key loss, and complete old/shifted query
 returns. Compare input-dump SHA256 values before interpreting the paired runs.
 Cold query timings are diagnostic and carry no throughput claim. Always report
 overlay results separately from the pinned product, including the edit manifest.
+
+The large-cache array audit writes metadata directly to mapped host buffers via
+an untimed read-only traversal of the pinned table. It checks the traversal
+count against table size. Cache-sized value export buffers are not allocated
+in this mode. This avoids charging HKV for an unused audit value array; every
+resident score, uniqueness and complete service return is still checked.
+
+The revised concurrency driver copies validation results into pinned host
+buffers on the caller's stream and waits for every worker to finish before any
+buffer cleanup. The earlier default-stream validation cohort is retained
+separately: its observation/cleanup synchronization can interfere with other
+workers and cannot establish an isolated library tail-latency claim.
+
+`ae3_collision` provides only the reviewer-requested ordinary/forced-hot-set
+example, with single128/dual128/single256 and an exact latest-score reference.
+Queries carry a fixed row ID to the same compact mapped backing in each arm;
+this avoids allocating backing indexed by large adversarial hash keys. No
+physical PCIe-byte or serial-write throughput claim follows from this example.
+
+`hugectr_bridge.cu` builds against the unmodified HugeCTR `gpu_cache` module.
+Compile it with `-DLIBCUDACXX_VERSION` and the pinned module's `include` and
+`src` directories in the include path. `ae1_hugectr.py` uses native Query hit
+refresh, device miss gather and native Replace, then checks full CPU returns
+and the pre-call hit mask against native Dump. Public score counters are not
+available, so it explicitly reports no resident-score-equivalence oracle.
+Archive the vendor source commit, files, compile flags and loaded ELF hash.

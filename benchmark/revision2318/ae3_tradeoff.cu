@@ -374,6 +374,11 @@ void run(TableMode mode, bool quality, uint64_t seed) {
       << ",\"random_two_choice_cpu_hits\":" << random.first
       << ",\"random_two_choice_cpu_retained\":" << random.second
       << ",\"random_control_timing_comparable\":false"
+#ifdef HKV2318_RANDOM_FULL_PAIR
+      << ",\"gpu_full_pair_choice\":\"pseudorandom_bucket_local_min\""
+#else
+      << ",\"gpu_full_pair_choice\":\"lower_bucket_min_score\""
+#endif
       << ",\"miss_backing_pinned_bytes\":" << CAP * 10 * DIM * sizeof(V)
       << ",\"formal_admissible\":false,\"correct\":true}" << std::endl;
   CUDA_CHECK(cudaFreeHost(backing));

@@ -48,12 +48,14 @@ def main():
     parser.add_argument("--standalone", action="store_true", help="Allocate only the active cache; use positive prefill instead of mirrored conditioning")
     parser.add_argument("--dual", action="store_true", help="Use the native dual-bucket HKV API")
     parser.add_argument("--array-audit", action="store_true", help="Exact NumPy resident/score audit for standalone large caches")
+    parser.add_argument("--dependent-compute", action="store_true", help="R4 composition control: native miss service, dependent GPU affine map, complete CPU returns")
     parser.add_argument("--dedup", action="store_true", help="Deduplicate HKV batch on GPU before service, and expand complete returns")
     parser.add_argument("--common-condition", action="store_true", help="Condition both engines and reset both caches before measurement")
     args = parser.parse_args()
     assert not args.standalone or (args.prefill_steps > 0 and not args.common_condition)
     assert not args.array_audit or args.standalone
     assert not args.dual or args.arm == "hkv"
+    assert not args.dependent_compute or args.standalone
     print("phase=imports_done", file=sys.stderr, flush=True)
     assert torch.cuda.get_device_name(0) == "NVIDIA H100 NVL"
     assert args.arm != "hkv" or args.dedup, "epoch control requires verified unique keys"
@@ -135,8 +137,9 @@ def main():
     active_n, active_cap = (n, tables * rows) if cache else (0, 0)
     values = torch.empty((active_n, dim), device="cuda")
     found = torch.empty(active_n, dtype=torch.bool, device="cuda")
-    ek = torch.empty(active_cap, dtype=torch.int64, device="cuda")
-    ev = torch.empty((active_cap, dim), device="cuda")
+    export_cap = 0 if args.array_audit else active_cap
+    ek = torch.empty(export_cap, dtype=torch.int64, device="cuda")
+    ev = torch.empty((export_cap, dim), device="cuda")
     es = torch.empty_like(ek)
     offsets = torch.arange(n + 1, dtype=torch.int64, device="cuda")
     request_scores = torch.empty(active_n, dtype=torch.int64, device="cuda")
@@ -221,7 +224,7 @@ def main():
             print(f"phase=service_begin step={step}", file=sys.stderr, flush=True)
             start = time.perf_counter()
             if args.arm == "tbe":
-                result = native(native_keys, offsets).cpu()
+                gpu_result = native(native_keys, offsets)
             else:
                 active_keys = keys
                 if args.dedup:
@@ -232,16 +235,23 @@ def main():
                     values.data_ptr(), found.data_ptr(), request_scores.data_ptr(),
                 ) == 0, lib.hkv_error()
                 if args.dedup:
-                    result = values[:active_keys.numel()].index_select(0, inverse).cpu()
+                    gpu_result = values[:active_keys.numel()].index_select(0, inverse)
                     found_for_request = found[:active_keys.numel()].index_select(0, inverse)
                 else:
-                    result = values.cpu()
+                    gpu_result = values
                     found_for_request = found
+            if args.dependent_compute:
+                dependent_gpu = gpu_result.mul(0.5).add(1)
+            result = gpu_result.cpu()
+            if args.dependent_compute:
+                dependent_result = dependent_gpu.cpu()
             torch.cuda.synchronize()
             service_s = time.perf_counter() - start
             print(f"phase=service_end step={step}", file=sys.stderr, flush=True)
             expected = cpu_keys[:, None] * dim + torch.arange(dim)[None, :]
             assert torch.equal(result, expected.float()), "complete output mismatch"
+            if args.dependent_compute:
+                assert torch.equal(dependent_result, expected.float().mul(0.5).add(1)), "dependent output mismatch"
             if args.array_audit:
                 logical_keys = cpu_keys.numpy()
                 last_epoch[logical_keys] = native_initial_timestep + step + 1
@@ -254,9 +264,13 @@ def main():
                     misses = int(np.count_nonzero(~prior_mask[logical_keys]))
                 else:
                     misses = int((~found_for_request).sum())
-                    count = lib.epoch_export(cache, ek.numel(), ek.data_ptr(), ev.data_ptr(), es.data_ptr())
-                    resident_keys = ek[:count].cpu().numpy()
-                    resident_scores = es[:count].cpu().numpy()
+                    lib.epoch_metadata_host.argtypes = [ptr, ctypes.POINTER(size), ctypes.POINTER(ptr), ctypes.POINTER(ptr)]
+                    lib.epoch_metadata_host.restype = ctypes.c_int
+                    count, host_keys, host_scores = size(), ptr(), ptr()
+                    assert lib.epoch_metadata_host(cache, ctypes.byref(count), ctypes.byref(host_keys), ctypes.byref(host_scores)) == 0, lib.hkv_error()
+                    assert count.value <= active_cap
+                    resident_keys = np.ctypeslib.as_array(ctypes.cast(host_keys, ctypes.POINTER(ctypes.c_int64)), shape=(count.value,))
+                    resident_scores = np.ctypeslib.as_array(ctypes.cast(host_scores, ctypes.POINTER(ctypes.c_int64)), shape=(count.value,))
                 current_mask, evicted = audit_residents_array(
                     resident_keys, resident_scores, last_epoch, prior_mask)
                 if step >= args.prefill_steps:
@@ -336,6 +350,8 @@ def main():
         backing_reset="CPU prefetch before every batch; reset excluded from service",
         mirrored_allocations=("only active cache; HKV arm retains native managed backing after carrier deletion" if args.standalone else "native TBE and HKV cache allocated in every arm; one inactive"),
         standalone=args.standalone, dual=args.dual,
+        dependent_compute=args.dependent_compute,
+        dependent_scope=("native miss handling then GPU affine map; both complete CPU returns timed" if args.dependent_compute else None),
         resident_audit=("dense_numpy_exact_all_residents" if args.array_audit else "python_dictionary_exact_all_residents"),
         standalone_memory=standalone_memory,
         setup_torch_peak_reserved=setup_torch_peak_reserved,

@@ -5,7 +5,12 @@ struct EpochCache {
   CountAllocator alloc;
   HashTable<K, V, S, EvictStrategy::kCustomized> table;
   bool dual;
-  explicit EpochCache(size_t cap, bool dual = false) : dual(dual) {
+  size_t capacity;
+  K *audit_keys = nullptr, *audit_device_keys = nullptr;
+  S *audit_scores = nullptr, *audit_device_scores = nullptr;
+  unsigned long long* audit_count = nullptr;
+  explicit EpochCache(size_t cap, bool dual = false)
+      : dual(dual), capacity(cap) {
     HashTableOptions o;
     o.init_capacity = o.max_capacity = cap;
     o.dim = 32;
@@ -14,6 +19,42 @@ struct EpochCache {
     o.max_hbm_for_vectors = dual ? 0 : cap * 32 * sizeof(V);
     o.api_lock = true;
     table.init(o, &alloc);
+    MERLIN_CHECK(table.capacity() == cap, "audit capacity must match table");
+  }
+  ~EpochCache() {
+    if (audit_keys) alloc.free(Pinned, audit_keys);
+    if (audit_scores) alloc.free(Pinned, audit_scores);
+    if (audit_count) alloc.free(Device, audit_count);
+  }
+  void prepare_audit() {
+    if (audit_keys) return;
+    alloc.alloc(Pinned, reinterpret_cast<void**>(&audit_keys),
+                capacity * sizeof(K), cudaHostAllocMapped);
+    alloc.alloc(Pinned, reinterpret_cast<void**>(&audit_scores),
+                capacity * sizeof(S), cudaHostAllocMapped);
+    alloc.alloc(Device, reinterpret_cast<void**>(&audit_count),
+                sizeof(unsigned long long));
+    CUDA_CHECK(cudaHostGetDevicePointer(
+        reinterpret_cast<void**>(&audit_device_keys), audit_keys, 0));
+    CUDA_CHECK(cudaHostGetDevicePointer(
+        reinterpret_cast<void**>(&audit_device_scores), audit_scores, 0));
+  }
+};
+
+// Read-only quiescent traversal: audit metadata goes directly to mapped host
+// buffers, avoiding a cache-sized value export that would distort HBM budgets.
+struct MetadataAudit {
+  K* keys;
+  S* scores;
+  unsigned long long* count;
+  template <int GroupSize>
+  __device__ void operator()(const K& key, V*, S* score,
+                             cg::thread_block_tile<GroupSize>&) {
+    if (!IS_RESERVED_KEY<K>(key)) {
+      auto i = atomicAdd(count, 1ULL);
+      keys[i] = key;
+      scores[i] = *score;
+    }
   }
 };
 
@@ -60,6 +101,27 @@ size_t epoch_export(void* c, size_t cap, K* keys, V* values, S* scores) {
                                                            scores, 0);
   CUDA_CHECK(cudaDeviceSynchronize());
   return n;
+}
+int epoch_metadata_host(void* c, size_t* count, K** keys, S** scores) {
+  try {
+    auto& cache = *static_cast<EpochCache*>(c);
+    cache.prepare_audit();
+    CUDA_CHECK(cudaMemset(cache.audit_count, 0, sizeof(unsigned long long)));
+    MetadataAudit audit{cache.audit_device_keys, cache.audit_device_scores,
+                        cache.audit_count};
+    cache.table.for_each(0, cache.capacity, audit, 0);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    CUDA_CHECK(cudaMemcpy(count, cache.audit_count, sizeof(size_t),
+                          cudaMemcpyDeviceToHost));
+    MERLIN_CHECK(*count == cache.table.size(0),
+                 "metadata audit must cover every resident");
+    *keys = cache.audit_keys;
+    *scores = cache.audit_scores;
+    return 0;
+  } catch (const std::exception& e) {
+    error = e.what();
+    return 1;
+  }
 }
 size_t epoch_size(void* c) {
   return static_cast<EpochCache*>(c)->table.size(0);

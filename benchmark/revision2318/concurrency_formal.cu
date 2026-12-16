@@ -177,7 +177,8 @@ static constexpr int BUFFER_POOL_SIZE = 4;
 
 void worker_thread(HKVTable* table, OpType op, int batches, size_t batch_size,
                    size_t dim, uint64_t key_range, uint64_t insert_start,
-                   int thread_id, Barrier* barrier, ThreadResult* result) {
+                   int thread_id, Barrier* barrier, Barrier* finished,
+                   ThreadResult* result) {
   cudaStream_t stream;
   CUDA_CHECK(cudaStreamCreate(&stream));
 
@@ -236,11 +237,14 @@ void worker_thread(HKVTable* table, OpType op, int batches, size_t batch_size,
   CUDA_CHECK(cudaFreeHost(h_keys));
   CUDA_CHECK(cudaDeviceSynchronize());
 
-  /* Wait for all threads to be ready */
+  unsigned char* read_found = nullptr;
+  V* read_values = nullptr;
+  if (op == OP_FIND) {
+    CUDA_CHECK(cudaMallocHost(&read_found, batch_size));
+    CUDA_CHECK(cudaMallocHost(&read_values, batch_size * dim * sizeof(V)));
+  }
+  /* Every allocation finishes before the measured workers are released. */
   barrier->arrive_and_wait();
-
-  std::vector<unsigned char> read_found(batch_size);
-  std::vector<V> read_values(batch_size * dim);
   auto t_start = std::chrono::high_resolution_clock::now();
 
   size_t total_keys = 0;
@@ -292,11 +296,12 @@ void worker_thread(HKVTable* table, OpType op, int batches, size_t batch_size,
         std::chrono::duration<double, std::micro>(call_end - call_start)
             .count());
     if (op == OP_FIND) {
-      CUDA_CHECK(cudaMemcpy(read_found.data(), d_found_vec[slot], batch_size,
-                            cudaMemcpyDeviceToHost));
-      CUDA_CHECK(cudaMemcpy(read_values.data(), d_vectors_vec[slot],
-                            read_values.size() * sizeof(V),
-                            cudaMemcpyDeviceToHost));
+      CUDA_CHECK(cudaMemcpyAsync(read_found, d_found_vec[slot], batch_size,
+                                 cudaMemcpyDeviceToHost, stream));
+      CUDA_CHECK(cudaMemcpyAsync(read_values, d_vectors_vec[slot],
+                                 batch_size * dim * sizeof(V),
+                                 cudaMemcpyDeviceToHost, stream));
+      CUDA_CHECK(cudaStreamSynchronize(stream));
       for (size_t i = 0; i < batch_size; i++) {
         result->checked++;
         result->hits += read_found[i];
@@ -324,6 +329,11 @@ void worker_thread(HKVTable* table, OpType op, int batches, size_t batch_size,
   result->op = op;
   result->total_keys = total_keys;
   result->elapsed_s = elapsed;
+  // cudaFree can synchronize across streams; no worker may free while another
+  // worker still records call latencies. All full-output checks remain enabled.
+  finished->arrive_and_wait();
+  if (read_found) CUDA_CHECK(cudaFreeHost(read_found));
+  if (read_values) CUDA_CHECK(cudaFreeHost(read_values));
   /* Cleanup */
   for (int b = 0; b < pool; b++) {
     CUDA_CHECK(cudaFree(d_keys_vec[b]));
@@ -397,22 +407,23 @@ void run_workload(const char* mode_name, const WorkloadMix& mix) {
   std::vector<std::thread> threads;
   std::vector<ThreadResult> results(total_threads);
   Barrier barrier(total_threads);
+  Barrier finished(total_threads);
 
   int tid = 0;
   for (int i = 0; i < mix.find_threads; i++, tid++) {
     threads.emplace_back(worker_thread, table.get(), OP_FIND,
                          BATCHES_PER_THREAD, BATCH_SIZE, DIM, key_range,
-                         insert_start, tid, &barrier, &results[tid]);
+                         insert_start, tid, &barrier, &finished, &results[tid]);
   }
   for (int i = 0; i < mix.assign_threads; i++, tid++) {
     threads.emplace_back(worker_thread, table.get(), OP_ASSIGN,
                          BATCHES_PER_THREAD, BATCH_SIZE, DIM, key_range,
-                         insert_start, tid, &barrier, &results[tid]);
+                         insert_start, tid, &barrier, &finished, &results[tid]);
   }
   for (int i = 0; i < mix.insert_threads; i++, tid++) {
     threads.emplace_back(worker_thread, table.get(), OP_INSERT,
                          BATCHES_PER_THREAD, BATCH_SIZE, DIM, key_range,
-                         insert_start, tid, &barrier, &results[tid]);
+                         insert_start, tid, &barrier, &finished, &results[tid]);
   }
 
   /* Wall clock from main thread perspective */
@@ -525,7 +536,7 @@ void run_workload(const char* mode_name, const WorkloadMix& mix) {
   std::sort(read_latencies.begin(), read_latencies.end());
   auto quantile = [&](double q) {
     return read_latencies.empty()
-               ? 0.0
+               ? std::nan("")
                : read_latencies[std::min(
                      read_latencies.size() - 1,
                      size_t(std::ceil(q * read_latencies.size())) - 1)];
@@ -616,6 +627,9 @@ int main(int argc, char** argv) {
   std::cerr
       << "lock=" << (USE_RW ? "rw" : "triple") << " seed=" << RUN_SEED
       << " fixed role ratio; same per-worker work; quiescent audit enabled\n";
+  std::cerr
+      << "validation=caller-stream pinned async; cleanup after all worker "
+         "timers; not pooled with earlier default-stream validation\n";
   run_workload(USE_RW ? "rw" : "triple_group", m);
   CUDA_CHECK(cudaDeviceSynchronize());
   return 0;

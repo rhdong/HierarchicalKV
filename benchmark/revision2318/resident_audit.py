@@ -10,5 +10,6 @@ def audit_residents_array(keys, scores, last_epoch, previous):
     current = np.zeros(last_epoch.size, dtype=np.bool_)
     current[keys] = True
     assert np.count_nonzero(current) == keys.size, "duplicate resident keys"
+    assert bool((last_epoch[keys] > 0).all()), "unrequested resident key"
     assert np.array_equal(scores, last_epoch[keys]), "resident score mismatch"
     return current, int(np.count_nonzero(previous & ~current))
