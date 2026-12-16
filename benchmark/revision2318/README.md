@@ -218,3 +218,35 @@ refresh, device miss gather and native Replace, then checks full CPU returns
 and the pre-call hit mask against native Dump. Public score counters are not
 available, so it explicitly reports no resident-score-equivalence oracle.
 Archive the vendor source commit, files, compile flags and loaded ELF hash.
+
+`selector_review DIM LOAD BATCH SEED OFFSET TRIALS INPUT_DUMP` covers only the
+32-byte value boundary and the .95/.98 load thresholds. Build once against the
+pinned baseline and against `force_low`/`force_high` overlays. Its initial
+resident set is balanced and checked at the requested actual occupancy; fresh
+inputs are recorded for paired SHA256 comparison. Stream spans include host
+and lock gaps and are not pure-kernel timings. Optional OFFSET128 shifts table
+allocator device bases while preserving128-byte alignment; this is placement
+sensitivity, not proof of atomic-unit partition imbalance. Detailed insertion
+outcomes remain null; final offered-key survivors are labeled separately.
+
+`lock_review ... queued_release ...` specifically queues native read unlock
+behind bounded caller-stream work before admitting updater acquires. A bounded
+observer records predecessor/release CUDA-event state and completed calls; a
+process timeout is required externally. This distinguishes that dependency
+order from the existing background-saturation test. Test completion does not
+establish unconditional progress, and a timeout alone does not establish a
+public-API deadlock without the event state and source ordering.
+
+The LFU counterfactual uses public serial upsert plus a read-only key backcheck:
+LFU is not accepted by the library's customized-policy outcome hook. Starting
+from a full table and offering each new key once makes every observed admission
+one eviction. Both arms replay identical inputs; the read-only observer does
+not change LFU scores. This is a quality/admission mechanism experiment, not a
+batched performance comparison, and all earlier hook-qualification failures
+must remain separate.
+
+Native service logs distinguish request misses, unique pre-call missing rows,
+source-level gather payload bytes (when observable) and unknown physical backing
+traffic. Requested payload is not a PCIe traffic counter. Per-call resident-set
+loss is a lower bound on evictions, so churn followed by reinsertion is not
+silently counted as zero hardware replacement work.

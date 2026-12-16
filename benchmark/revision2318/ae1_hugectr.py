@@ -113,16 +113,23 @@ def main():
         current = np.zeros_like(previous)
         current[resident] = True
         assert np.count_nonzero(current) == count.value, "duplicate native resident keys"
+        evicted = int(np.count_nonzero(previous & ~current))
+        unique_missing_rows = int(np.unique(logical[~observed]).size)
         if step >= a.prefill_steps:
-            evictions += int(np.count_nonzero(previous & ~current))
+            evictions += evicted
         previous = current
         stats.append(dict(step=step, prefill=step < a.prefill_steps, requests=n,
             pre_call_misses=int(np.count_nonzero(~observed)), occupancy=count.value,
             service_s=service_s, backing_reset_s=reset_s,
+            resident_set_evictions_lower_bound=evicted,
+            unique_pre_call_misses=unique_missing_rows,
+            backing_gather_payload_bytes=int(np.count_nonzero(~observed)) * 32 * 4,
+            physical_backing_transfer_bytes=None,
             complete_output_sha256=hashlib.sha256(result.numpy().tobytes()).hexdigest()))
     measured = [s for s in stats if not s["prefill"]]
     assert evictions > 0 and sum(s["pre_call_misses"] for s in measured) > 0
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    free_cuda, total_cuda = torch.cuda.mem_get_info()
     loaded = {}
     for line in pathlib.Path("/proc/self/maps").read_text().splitlines():
         f = line.split()
@@ -131,12 +138,14 @@ def main():
                 loaded[f[-1]] = digest(f[-1])
     output = dict(phase="AE1_native_hugectr", arm="hugectr", independent_N=1,
         seed=a.seed, workload=a.workload, trace_sha256=hashlib.sha256(trace.tobytes()).hexdigest(),
+        main_trace_sha256=hashlib.sha256(trace[a.prefill_steps:]).hexdigest(),
         cache_rows=cap, cache_payload_bytes=cap * 32 * 4, backing_bytes=backing.numel() * 4,
         batch_per_table=a.batch, vocabulary_per_table=a.vocab, steps=a.steps,
         prefill_steps=a.prefill_steps, requested_device_bytes=lib.huge_requested_device_bytes(cache),
         audit_mapped_host_bytes=cap * 8, torch_peak_reserved=torch.cuda.max_memory_reserved(),
         torch_peak_allocated=torch.cuda.max_memory_allocated(), setup_torch_peak_reserved=setup_peak_reserved,
         service_phase_peak_rss_bytes=rss, service_s=sum(s["service_s"] for s in measured),
+        cuda_endpoint_after=dict(free=free_cuda, total=total_cuda, used=total_cuda-free_cuda),
         misses=sum(s["pre_call_misses"] for s in measured), evictions_lower_bound=evictions,
         requests=a.steps * n, stats=stats, loaded_objects=loaded,
         source_sha256=digest(__file__), bridge_sha256=digest("libhugectr2318.so"),

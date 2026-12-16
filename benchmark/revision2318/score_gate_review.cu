@@ -64,12 +64,10 @@ int main(int argc, char** argv) {
     S* scores;
     float* values;
     bool* found;
-    OccupyResult* outcomes;
     CUDA_CHECK(cudaMalloc(&keys, BURST * sizeof(K)));
     CUDA_CHECK(cudaMalloc(&scores, BURST * sizeof(S)));
     CUDA_CHECK(cudaMalloc(&values, BURST * DIM * sizeof(float)));
     CUDA_CHECK(cudaMalloc(&found, BURST));
-    CUDA_CHECK(cudaMalloc(&outcomes, BURST * sizeof(OccupyResult)));
     float *backing, *device_backing;
     CUDA_CHECK(cudaHostAlloc(&backing, next * DIM * sizeof(float),
                              cudaHostAllocMapped));
@@ -123,24 +121,26 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < CAP; ++i)
       require(initial.at(hot[i]) == initial_scores[i],
               "initial LFU score differs");
-    upload(burst, burst_scores);
     auto start = std::chrono::steady_clock::now();
-    table.template insert_or_assign_impl<EvictStrategy::kLfu>(
-        BURST, keys, values, scores, 0, true, false, outcomes);
-    CUDA_CHECK(cudaDeviceSynchronize());
+    size_t refused = 0, evicted = 0;
+    // The native outcome hook accepts customized policy only. Use public LFU
+    // calls, one fresh key at a time, then a read-only backcheck. Because the
+    // table starts full and no key repeats or is erased, each admitted key
+    // evicts exactly one row. LFU find does not change the counter or policy.
+    for (K key : burst) {
+      upload({key}, {1});
+      table.insert_or_assign(1, keys, values, scores, 0, true);
+      CUDA_CHECK(cudaMemset(found, 0, 1));
+      table.find(1, keys, values, found, nullptr, 0);
+      unsigned char admitted;
+      CUDA_CHECK(cudaMemcpy(&admitted, found, 1, cudaMemcpyDeviceToHost));
+      evicted += admitted != 0;
+      refused += admitted == 0;
+    }
     double burst_s =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
             .count();
-    std::vector<OccupyResult> result(BURST);
-    CUDA_CHECK(cudaMemcpy(result.data(), outcomes, BURST * sizeof(OccupyResult),
-                          cudaMemcpyDeviceToHost));
-    size_t refused = 0, evicted = 0;
-    for (auto r : result) {
-      refused += r == OccupyResult::REFUSED;
-      evicted += r == OccupyResult::EVICT;
-      require(r == OccupyResult::REFUSED || r == OccupyResult::EVICT,
-              "unexpected full-table outcome");
-    }
+    require(refused + evicted == BURST, "serial admission counts differ");
     auto final = snapshot();
     require(final.size() == CAP, "full-table occupancy changed");
     for (const auto& entry : final) {
@@ -194,6 +194,8 @@ int main(int argc, char** argv) {
         << ",\"shift_hits\":" << shifted.first
         << ",\"shift_complete_return_s\":" << shifted.second
         << ",\"query_fills\":false,\"query_warmup\":false,"
+           "\"burst_execution\":\"serial public LFU upsert and non-mutating "
+           "backcheck\","
            "\"timing_admissible\":false,\"complete_outputs_correct\":true}"
         << std::endl;
     CUDA_CHECK(cudaFreeHost(backing));
@@ -201,7 +203,6 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaFree(scores));
     CUDA_CHECK(cudaFree(values));
     CUDA_CHECK(cudaFree(found));
-    CUDA_CHECK(cudaFree(outcomes));
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

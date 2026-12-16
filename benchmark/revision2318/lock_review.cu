@@ -35,9 +35,10 @@ struct Sample {
 int main(int argc, char** argv) {
   try {
     if (argc != 7) {
-      std::cerr << "usage: lock_review <workers> <calls> "
-                   "<none|read|update|exclusive|mixed> <work_us> "
-                   "<saturation_ms> <priority_flip>\n";
+      std::cerr
+          << "usage: lock_review <workers> <calls> "
+             "<none|read|update|exclusive|mixed|queued_release> <work_us> "
+             "<saturation_ms> <priority_flip>\n";
       return 2;
     }
     int workers = std::stoi(argv[1]), calls = std::stoi(argv[2]);
@@ -48,8 +49,10 @@ int main(int argc, char** argv) {
         saturation_ms < 0 || saturation_ms > 2000)
       throw std::runtime_error("invalid bounded diagnostic parameters");
     if (mode != "none" && mode != "read" && mode != "update" &&
-        mode != "exclusive" && mode != "mixed")
+        mode != "exclusive" && mode != "mixed" && mode != "queued_release")
       throw std::runtime_error("invalid role");
+    if (mode == "queued_release" && !saturation_ms)
+      throw std::runtime_error("queued release needs bounded predecessor work");
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     if (std::string(prop.name) != "NVIDIA H100 NVL")
@@ -58,6 +61,7 @@ int main(int argc, char** argv) {
     CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&low, &high));
     group_shared_mutex mutex;
     std::atomic<int> ready{0};
+    std::atomic<int> entered{0}, completed_calls{0};
     std::atomic<bool> go{false};
     std::vector<std::vector<Sample>> results(workers);
     std::vector<std::thread> threads;
@@ -70,14 +74,15 @@ int main(int argc, char** argv) {
         cudaEvent_t e[4];
         for (auto& event : e) CUDA_CHECK(cudaEventCreate(&event));
         results[id].reserve(calls);
-        int role = mode == "mixed"       ? id % 3
-                   : mode == "update"    ? 1
-                   : mode == "exclusive" ? 2
-                                         : 0;
+        int role = mode == "mixed"                                  ? id % 3
+                   : (mode == "update" || mode == "queued_release") ? 1
+                   : mode == "exclusive"                            ? 2
+                                                                    : 0;
         ready.fetch_add(1);
         while (!go.load()) std::this_thread::yield();
         for (int step = 0; step < calls; ++step) {
           auto start = Clock::now();
+          if (mode == "queued_release") entered.fetch_add(1);
           if (mode != "none") {
             if (role == 0) mutex.lock_read();
             if (role == 1) mutex.lock_update();
@@ -109,6 +114,7 @@ int main(int argc, char** argv) {
           results[id].push_back({us(start, acquired),
                                  us(release_start, release_end),
                                  us(start, completed), work_ms, release_ms});
+          completed_calls.fetch_add(1);
         }
         for (auto event : e) CUDA_CHECK(cudaEventDestroy(event));
         CUDA_CHECK(cudaStreamDestroy(stream));
@@ -118,6 +124,10 @@ int main(int argc, char** argv) {
     cudaStream_t background;
     CUDA_CHECK(cudaStreamCreateWithPriority(&background, cudaStreamNonBlocking,
                                             flip ? high : low));
+    cudaEvent_t predecessor_done, release_done;
+    CUDA_CHECK(cudaEventCreate(&predecessor_done));
+    CUDA_CHECK(cudaEventCreate(&release_done));
+    if (mode == "queued_release") mutex.lock_read();
     int blocks_per_sm = 0;
     if (saturation_ms) {
       int shared = prop.sharedMemPerBlockOptin;
@@ -130,11 +140,35 @@ int main(int argc, char** argv) {
           static_cast<unsigned long long>(saturation_ms) * 1000000, true);
       CUDA_CHECK(cudaGetLastError());
     }
+    CUDA_CHECK(cudaEventRecord(predecessor_done, background));
+    if (mode == "queued_release") mutex.unlock_read(background);
+    CUDA_CHECK(cudaEventRecord(release_done, background));
+    std::thread observer;
+    if (mode == "queued_release") {
+      std::cerr << "phase=read_unlock_queued_behind_bounded_work; host read "
+                   "counter released; new updater acquires next\n"
+                << std::flush;
+      observer = std::thread([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+        auto before = cudaEventQuery(predecessor_done);
+        auto after = cudaEventQuery(release_done);
+        std::cerr << "phase=queued_release_observation entered="
+                  << entered.load() << " completed=" << completed_calls.load()
+                  << " predecessor_event=" << int(before)
+                  << " predecessor_status=" << cudaGetErrorName(before)
+                  << " release_event=" << int(after)
+                  << " release_status=" << cudaGetErrorName(after) << '\n'
+                  << std::flush;
+      });
+    }
     auto start = Clock::now();
     go.store(true);
     for (auto& thread : threads) thread.join();
+    if (observer.joinable()) observer.join();
     CUDA_CHECK(cudaStreamSynchronize(background));
     CUDA_CHECK(cudaStreamDestroy(background));
+    CUDA_CHECK(cudaEventDestroy(predecessor_done));
+    CUDA_CHECK(cudaEventDestroy(release_done));
     CUDA_CHECK(cudaDeviceSynchronize());
     if (mutex.read_count() != 0 || mutex.update_count() != 0)
       throw std::runtime_error("nonzero device counter at quiescence");

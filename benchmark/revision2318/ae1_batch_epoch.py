@@ -254,6 +254,8 @@ def main():
                 assert torch.equal(dependent_result, expected.float().mul(0.5).add(1)), "dependent output mismatch"
             if args.array_audit:
                 logical_keys = cpu_keys.numpy()
+                pre_call_hits = prior_mask[logical_keys]
+                unique_missing_rows = int(np.unique(logical_keys[~pre_call_hits]).size)
                 last_epoch[logical_keys] = native_initial_timestep + step + 1
                 if args.arm == "tbe":
                     assert native.timestep == native_initial_timestep + step + 1
@@ -261,9 +263,11 @@ def main():
                     all_scores = native.lxu_state.flatten().cpu().numpy()
                     valid = all_keys != -1
                     resident_keys, resident_scores = all_keys[valid], all_scores[valid]
-                    misses = int(np.count_nonzero(~prior_mask[logical_keys]))
+                    misses = int(np.count_nonzero(~pre_call_hits))
                 else:
-                    misses = int((~found_for_request).sum())
+                    observed_hits = found_for_request.cpu().numpy()
+                    assert np.array_equal(observed_hits, pre_call_hits), "pre-call HKV hit mask mismatch"
+                    misses = int(np.count_nonzero(~observed_hits))
                     lib.epoch_metadata_host.argtypes = [ptr, ctypes.POINTER(size), ctypes.POINTER(ptr), ctypes.POINTER(ptr)]
                     lib.epoch_metadata_host.restype = ctypes.c_int
                     count, host_keys, host_scores = size(), ptr(), ptr()
@@ -308,7 +312,11 @@ def main():
             stats.append(dict(step=step, prefill=step < args.prefill_steps,
                               requests=n, pre_call_misses=misses,
                               occupancy=occupancy, service_s=service_s,
-                              backing_reset_s=reset_s, correct=True))
+                              backing_reset_s=reset_s, correct=True,
+                              resident_set_evictions_lower_bound=int(evicted) if args.array_audit else None,
+                              unique_pre_call_misses=unique_missing_rows if args.array_audit else None,
+                              backing_gather_payload_bytes=unique_missing_rows * dim * 4 if args.array_audit and args.arm == "hkv" else None,
+                              physical_backing_transfer_bytes=None))
     measured = [s for s in stats if not s["prefill"]]
     assert evictions > 0 and sum(s["pre_call_misses"] for s in measured) > 0
     service_phase_peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
@@ -340,7 +348,9 @@ def main():
         resident_scores_checked=checked_scores, score_oracle_pass=True,
         score_policy=("batch_epoch_post_lookup_upsert_refresh_without_hit_preprotection" if args.dual else "batch_epoch_pre_admission_hit_refresh"),
         native_python_source_sha256=native_source_hash,
-        seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
+        seed=args.seed, independent_N=1, trace_sha256=trace_hash,
+        main_trace_sha256=hashlib.sha256(traces[args.prefill_steps:]).hexdigest(),
+        gpu_batch_dedup=args.dedup,
         requests=args.steps * n, cache_rows=tables * rows,
         tables=tables, vocabulary_per_table=vocab, cache_rows_per_table=rows,
         requests_per_table=batch, steps=args.steps,
