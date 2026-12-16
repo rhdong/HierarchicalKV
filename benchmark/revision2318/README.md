@@ -148,3 +148,47 @@ quiescent membership and the exact final generation of every key are checked.
 This does not replace the fresh-ingestion performance matrix or prove safety for
 multiple writers concurrently updating the same key. No performance conclusion
 is taken from this coordinated control.
+
+Review-specific extensions preserve the pinned product headers:
+
+- `ae1_batch_epoch.py` accepts `--vocab`, `--cache-rows`, `--batch` and
+  `--prefill-steps`. Uniform prefill calls are checked but excluded from the
+  reported measurement segment; that segment must contain misses and evictions.
+- `--standalone` releases the inactive native cache before constructing HKV,
+  retains its managed backing, and requires positive prefill. It cannot be
+  combined with mirrored common conditioning. Allocation endpoints and peaks
+  remain measurements, not an exhaustive physical-memory bound.
+- Standalone `--array-audit` checks every resident key and score with exact
+  dense NumPy arrays, including uniqueness and eviction counts. This avoids
+  constructing millions of Python objects per call; no score/output sampling
+  replaces the checks and the timed service is unchanged.
+- `--dual` uses only supported dual `find` and `insert_or_assign` operations.
+  It refreshes scores after lookup; the single control protects hits before
+  admitting misses. This ordering difference must remain explicit.
+- `concurrency_formal` adds `paper_read`, `paper_update`, and `paper_insert`
+  with exact F/U/I worker ratios 8/1/1, 4/5/1, and 4/2/4, using multiples of ten
+  workers. `read_only`, `update_only`, and `insert_only` accept one worker.
+  Large batches increase capacity to at least four batches, maintaining the
+  original target load and unique keys within resident-key calls.
+- `lock_review` records host admission, release submission, device completion,
+  and stream spans. Optional finite saturation and priority reversal test
+  bounded progress; stream spans include submission gaps, and completion is
+  not a proof of unconditional progress or fairness.
+
+`prepare_review_variant.py VARIANT OUTPUT` extracts the pinned core into a new
+directory and records every experimental edit and file hash. `baseline` is
+unchanged. `random_full_pair` changes only the full-pair bucket decision to a
+hash-derived pseudorandom choice, retaining both score scans and the global
+admission test. It is a mechanism control, not an optimized random-cache speed
+baseline. `force_low` and `force_high` replace only the selector's load input
+to select legal width-dependent TLP or pipeline paths. `gate_off` disables only
+score-based refusal guards in single-bucket upsert kernels.
+
+Compile `score_gate_review.cu` once against the baseline and once against the
+gate-off overlay with `-DHKV2318_GATE_OFF=1`. Run each as
+`score_gate_review SEED INPUT_DUMP`. It validates the complete initial LFU
+state, replays identical low-score burst inputs, reconciles eviction/refusal
+outcomes, and checks final scores, hot-key loss, and complete old/shifted query
+returns. Compare input-dump SHA256 values before interpreting the paired runs.
+Cold query timings are diagnostic and carry no throughput claim. Always report
+overlay results separately from the pinned product, including the edit manifest.

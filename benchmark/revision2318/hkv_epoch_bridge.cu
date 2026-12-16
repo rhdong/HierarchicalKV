@@ -4,12 +4,14 @@
 struct EpochCache {
   CountAllocator alloc;
   HashTable<K, V, S, EvictStrategy::kCustomized> table;
-  explicit EpochCache(size_t cap) {
+  bool dual;
+  explicit EpochCache(size_t cap, bool dual = false) : dual(dual) {
     HashTableOptions o;
     o.init_capacity = o.max_capacity = cap;
     o.dim = 32;
     o.max_bucket_size = 128;
-    o.max_hbm_for_vectors = cap * 32 * sizeof(V);
+    o.table_mode = dual ? TableMode::kMemory : TableMode::kThroughput;
+    o.max_hbm_for_vectors = dual ? 0 : cap * 32 * sizeof(V);
     o.api_lock = true;
     table.init(o, &alloc);
   }
@@ -24,13 +26,24 @@ void* epoch_create(size_t cap) {
     return nullptr;
   }
 }
+void* epoch_create_dual(size_t cap) {
+  try {
+    return new EpochCache(cap, true);
+  } catch (const std::exception& e) {
+    error = e.what();
+    return nullptr;
+  }
+}
 int epoch_readthrough(void* c, size_t n, K* keys, const V* backing, V* out,
                       bool* found, const S* scores) {
   try {
-    auto& t = static_cast<EpochCache*>(c)->table;
+    auto& cache = *static_cast<EpochCache*>(c);
+    auto& t = cache.table;
     // Missing keys are ignored by assign_scores. Every initial hit is protected
     // with the current batch epoch before any miss can evict an old entry.
-    t.assign_scores(n, keys, scores, 0, true);
+    // Dual mode supports find and insert_or_assign only. Its native control
+    // refreshes through the latter, after lookup; do not claim pre-protection.
+    if (!cache.dual) t.assign_scores(n, keys, scores, 0, true);
     t.find(n, keys, out, found, nullptr, 0);
     gather_missing<<<(n * 32 + 255) / 256, 256>>>(n, keys, backing, found, out);
     CUDA_CHECK(cudaGetLastError());
@@ -56,6 +69,14 @@ size_t epoch_bytes(void* c) {
 }
 size_t epoch_peak_bytes(void* c) {
   return static_cast<EpochCache*>(c)->alloc.peak[Device];
+}
+int epoch_allocation_state(void* c, size_t* current, size_t* peak) {
+  auto& alloc = static_cast<EpochCache*>(c)->alloc;
+  for (int i = 0; i < 4; ++i) {
+    current[i] = alloc.current[i];
+    peak[i] = alloc.peak[i];
+  }
+  return 0;
 }
 void epoch_delete(void* c) { delete static_cast<EpochCache*>(c); }
 int epoch_clear(void* c) {

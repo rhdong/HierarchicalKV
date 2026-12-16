@@ -559,7 +559,9 @@ void run_workload(const char* mode_name, const WorkloadMix& mix) {
 
 int main(int argc, char** argv) {
   if (argc != 7) {
-    std::cerr << "usage: ae2 <batch> <threads >=4> <read|update|insert> "
+    std::cerr << "usage: ae2 <batch> <threads> "
+                 "<read|update|insert|paper_read|paper_update|paper_insert|"
+                 "read_only|update_only|insert_only> "
                  "<batches> <triple|rw> <seed>\n";
     return 1;
   }
@@ -570,15 +572,34 @@ int main(int argc, char** argv) {
   int n = std::stoi(argv[2]);
   std::string mix = argv[3];
   BATCHES_PER_THREAD = std::stoi(argv[4]);
-  if (n < 4 || n % 4 != 0 || BATCH_SIZE > INIT_CAPACITY / 4 ||
+  if (n < 1 || BATCH_SIZE == 0 || BATCH_SIZE > 1024 * 1024 ||
       BATCHES_PER_THREAD < 4)
     return 2;
+  // Keep the historical grid unchanged. Large batches need a larger table so
+  // each resident-key call still contains distinct keys at the same load.
+  INIT_CAPACITY = std::max(INIT_CAPACITY, BATCH_SIZE * 4);
   cudaDeviceProp props;
   CUDA_CHECK(cudaGetDeviceProperties(&props, 0));
   if (std::string(props.name) != "NVIDIA H100 NVL") return 3;
   int unit = n / 4;
   WorkloadMix m{argv[3], unit, unit, unit};
-  if (mix == "read")
+  if (mix == "read_only" || mix == "update_only" || mix == "insert_only") {
+    m.find_threads = mix == "read_only" ? n : 0;
+    m.assign_threads = mix == "update_only" ? n : 0;
+    m.insert_threads = mix == "insert_only" ? n : 0;
+  } else if (mix == "paper_read" || mix == "paper_update" ||
+             mix == "paper_insert") {
+    if (n % 10 != 0) return 2;
+    int scale = n / 10;
+    m.find_threads = (mix == "paper_read" ? 8 : 4) * scale;
+    m.assign_threads = (mix == "paper_update" ? 5
+                        : mix == "paper_read" ? 1
+                                              : 2) *
+                       scale;
+    m.insert_threads = (mix == "paper_insert" ? 4 : 1) * scale;
+  } else if (n < 4 || n % 4 != 0) {
+    return 2;
+  } else if (mix == "read")
     m.find_threads = 2 * unit;
   else if (mix == "update")
     m.assign_threads = 2 * unit;

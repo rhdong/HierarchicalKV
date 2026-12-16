@@ -7,6 +7,7 @@ standalone optimal-capacity comparison. The native kLru cohort is separate.
 
 import argparse
 import ctypes
+import gc
 import hashlib
 import inspect
 import importlib.metadata
@@ -22,6 +23,7 @@ import torch
 
 from native_adapter.config import ExperimentConfig
 from native_adapter.embedding_config import create_criteo_torchrec_tables
+from resident_audit import audit_residents_array
 
 
 def digest(path):
@@ -43,9 +45,15 @@ def main():
     parser.add_argument("--cache-rows", type=int, default=256, help="Resident rows per logical table")
     parser.add_argument("--batch", type=int, default=64, help="Requests per logical table")
     parser.add_argument("--prefill-steps", type=int, default=0, help="Uniform prefill calls excluded from reported service time")
+    parser.add_argument("--standalone", action="store_true", help="Allocate only the active cache; use positive prefill instead of mirrored conditioning")
+    parser.add_argument("--dual", action="store_true", help="Use the native dual-bucket HKV API")
+    parser.add_argument("--array-audit", action="store_true", help="Exact NumPy resident/score audit for standalone large caches")
     parser.add_argument("--dedup", action="store_true", help="Deduplicate HKV batch on GPU before service, and expand complete returns")
     parser.add_argument("--common-condition", action="store_true", help="Condition both engines and reset both caches before measurement")
     args = parser.parse_args()
+    assert not args.standalone or (args.prefill_steps > 0 and not args.common_condition)
+    assert not args.array_audit or args.standalone
+    assert not args.dual or args.arm == "hkv"
     print("phase=imports_done", file=sys.stderr, flush=True)
     assert torch.cuda.get_device_name(0) == "NVIDIA H100 NVL"
     assert args.arm != "hkv" or args.dedup, "epoch control requires verified unique keys"
@@ -77,6 +85,9 @@ def main():
         eviction="lru",
     )
     native = create_criteo_torchrec_tables(cfg, torch.device("cuda"))
+    native_class = f"{type(native).__module__}.{type(native).__qualname__}"
+    native_source_hash = digest(inspect.getfile(type(native)))
+    initial_epoch = int(native.timestep)
     assert native.lxu_cache_state.numel() == tables * rows
     backing = native.weights_uvm
     assert backing.numel() == tables * vocab * dim
@@ -84,6 +95,13 @@ def main():
         assert weight.data_ptr() == backing.data_ptr() + t * vocab * dim * 4
         expected = torch.arange(t * vocab * dim, (t + 1) * vocab * dim).float()
         weight.copy_(expected.reshape(vocab, dim))
+    if args.standalone and args.arm == "hkv":
+        # Retain the exact managed backing allocation, release the inactive
+        # native cache before constructing HKV. This is a separate protocol.
+        del native, weight, expected
+        native = None
+        gc.collect()
+        torch.cuda.empty_cache()
     path = pathlib.Path("libhkv2318_epoch.so").resolve()
     lib = ctypes.CDLL(str(path))
     ptr, size = ctypes.c_void_p, ctypes.c_size_t
@@ -99,23 +117,31 @@ def main():
     ]:
         getattr(lib, name).argtypes = types
         getattr(lib, name).restype = ret
-    if args.common_condition:
+    if args.common_condition or args.standalone:
         lib.epoch_clear.argtypes = [ptr]
         lib.epoch_clear.restype = ctypes.c_int
         lib.epoch_pool_state.argtypes = [ctypes.POINTER(size)] * 3
         lib.epoch_pool_state.restype = ctypes.c_int
         lib.epoch_memory_info.argtypes = [ctypes.POINTER(size)] * 2
         lib.epoch_memory_info.restype = ctypes.c_int
-    cache = lib.epoch_create(tables * rows)
-    assert cache, lib.hkv_error()
+    create = lib.epoch_create
+    if args.dual:
+        lib.epoch_create_dual.argtypes = [size]
+        lib.epoch_create_dual.restype = ptr
+        create = lib.epoch_create_dual
+    cache = None if args.standalone and args.arm == "tbe" else create(tables * rows)
+    assert cache or (args.standalone and args.arm == "tbe"), lib.hkv_error()
     assert lib.hkv_managed_info(backing.data_ptr()) == 3, "managed backing required"
-    values = torch.empty((n, dim), device="cuda")
-    found = torch.empty(n, dtype=torch.bool, device="cuda")
-    ek = torch.empty(tables * rows, dtype=torch.int64, device="cuda")
-    ev = torch.empty((tables * rows, dim), device="cuda")
+    active_n, active_cap = (n, tables * rows) if cache else (0, 0)
+    values = torch.empty((active_n, dim), device="cuda")
+    found = torch.empty(active_n, dtype=torch.bool, device="cuda")
+    ek = torch.empty(active_cap, dtype=torch.int64, device="cuda")
+    ev = torch.empty((active_cap, dim), device="cuda")
     es = torch.empty_like(ek)
     offsets = torch.arange(n + 1, dtype=torch.int64, device="cuda")
-    request_scores = torch.empty(n, dtype=torch.int64, device="cuda")
+    request_scores = torch.empty(active_n, dtype=torch.int64, device="cuda")
+    setup_torch_peak_reserved = torch.cuda.max_memory_reserved()
+    setup_torch_peak_allocated = torch.cuda.max_memory_allocated()
     conditioning = None
     def pool_state():
         r, u, h = size(), size(), size()
@@ -125,6 +151,7 @@ def main():
         f, t = size(), size()
         assert lib.epoch_memory_info(ctypes.byref(f), ctypes.byref(t)) == 0
         return dict(free=f.value, total=t.value, used=t.value-f.value)
+    standalone_memory = dict(pool_before=pool_state(), cuda_before=memory_info()) if args.standalone else None
     if args.common_condition:
         warm_base = int(native.timestep)
         # c791's kernel-selection cadence is seven calls. Cover the entire
@@ -174,9 +201,10 @@ def main():
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
     print("phase=ready", file=sys.stderr, flush=True)
-    native_initial_timestep = int(native.timestep)
+    native_initial_timestep = int(native.timestep) if native is not None else initial_epoch
     stats, prior, evictions = [], set(), 0
-    last_epoch = {}
+    last_epoch = np.zeros(tables * vocab, dtype=np.int64) if args.array_audit else {}
+    prior_mask = np.zeros(tables * vocab, dtype=np.bool_) if args.array_audit else None
     checked_scores = 0
     with torch.no_grad():
         for step, raw in enumerate(traces):
@@ -188,7 +216,7 @@ def main():
             reset_start = time.perf_counter()
             assert lib.hkv_backing_to_cpu(backing.data_ptr(), backing.numel() * 4) == 0
             reset_s = time.perf_counter() - reset_start
-            before = set(native.lxu_cache_state.cpu().flatten().tolist()) - {-1}
+            before = set(native.lxu_cache_state.cpu().flatten().tolist()) - {-1} if native is not None and not args.array_audit else set()
             torch.cuda.synchronize()
             print(f"phase=service_begin step={step}", file=sys.stderr, flush=True)
             start = time.perf_counter()
@@ -214,34 +242,58 @@ def main():
             print(f"phase=service_end step={step}", file=sys.stderr, flush=True)
             expected = cpu_keys[:, None] * dim + torch.arange(dim)[None, :]
             assert torch.equal(result, expected.float()), "complete output mismatch"
-            last_epoch.update((int(k), native_initial_timestep + step + 1) for k in cpu_keys)
-            if args.arm == "tbe":
-                assert native.timestep == native_initial_timestep + step + 1, "native batch timestamp differs"
-                after = set(native.lxu_cache_state.cpu().flatten().tolist()) - {-1}
-                misses = sum(int(k) not in before for k in cpu_keys)
+            if args.array_audit:
+                logical_keys = cpu_keys.numpy()
+                last_epoch[logical_keys] = native_initial_timestep + step + 1
+                if args.arm == "tbe":
+                    assert native.timestep == native_initial_timestep + step + 1
+                    all_keys = native.lxu_cache_state.flatten().cpu().numpy()
+                    all_scores = native.lxu_state.flatten().cpu().numpy()
+                    valid = all_keys != -1
+                    resident_keys, resident_scores = all_keys[valid], all_scores[valid]
+                    misses = int(np.count_nonzero(~prior_mask[logical_keys]))
+                else:
+                    misses = int((~found_for_request).sum())
+                    count = lib.epoch_export(cache, ek.numel(), ek.data_ptr(), ev.data_ptr(), es.data_ptr())
+                    resident_keys = ek[:count].cpu().numpy()
+                    resident_scores = es[:count].cpu().numpy()
+                current_mask, evicted = audit_residents_array(
+                    resident_keys, resident_scores, last_epoch, prior_mask)
                 if step >= args.prefill_steps:
-                    evictions += len(before - after)
+                    evictions += evicted
+                prior_mask = current_mask
+                checked_scores += len(resident_keys)
+                occupancy = len(resident_keys)
             else:
-                misses = int((~found_for_request).sum())
-                count = lib.epoch_export(cache, ek.numel(), ek.data_ptr(), ev.data_ptr(), es.data_ptr())
-                after = set(ek[:count].cpu().tolist())
-                if step >= args.prefill_steps:
-                    evictions += len(prior - after)
-                prior = after
-            if args.arm == "tbe":
-                resident_keys = native.lxu_cache_state.flatten().cpu().tolist()
-                resident_scores = native.lxu_state.flatten().cpu().tolist()
-                assert len(resident_keys) == len(resident_scores)
-                pairs = [(int(k), int(score)) for k, score in zip(resident_keys, resident_scores) if k != -1]
-            else:
-                pairs = list(zip(ek[:count].cpu().tolist(), es[:count].cpu().tolist()))
-                assert len(after) == count, "duplicate exported resident keys"
-            for key, score in pairs:
-                assert score == last_epoch[key], ("resident batch score mismatch", step, key, score, last_epoch[key])
-            checked_scores += len(pairs)
+                last_epoch.update((int(k), native_initial_timestep + step + 1) for k in cpu_keys)
+                if args.arm == "tbe":
+                    assert native.timestep == native_initial_timestep + step + 1, "native batch timestamp differs"
+                    after = set(native.lxu_cache_state.cpu().flatten().tolist()) - {-1}
+                    misses = sum(int(k) not in before for k in cpu_keys)
+                    if step >= args.prefill_steps:
+                        evictions += len(before - after)
+                else:
+                    misses = int((~found_for_request).sum())
+                    count = lib.epoch_export(cache, ek.numel(), ek.data_ptr(), ev.data_ptr(), es.data_ptr())
+                    after = set(ek[:count].cpu().tolist())
+                    if step >= args.prefill_steps:
+                        evictions += len(prior - after)
+                    prior = after
+                if args.arm == "tbe":
+                    resident_keys = native.lxu_cache_state.flatten().cpu().tolist()
+                    resident_scores = native.lxu_state.flatten().cpu().tolist()
+                    assert len(resident_keys) == len(resident_scores)
+                    pairs = [(int(k), int(score)) for k, score in zip(resident_keys, resident_scores) if k != -1]
+                else:
+                    pairs = list(zip(ek[:count].cpu().tolist(), es[:count].cpu().tolist()))
+                    assert len(after) == count, "duplicate exported resident keys"
+                for key, score in pairs:
+                    assert score == last_epoch[key], ("resident batch score mismatch", step, key, score, last_epoch[key])
+                checked_scores += len(pairs)
+                occupancy = len(after)
             stats.append(dict(step=step, prefill=step < args.prefill_steps,
                               requests=n, pre_call_misses=misses,
-                              occupancy=len(after), service_s=service_s,
+                              occupancy=occupancy, service_s=service_s,
                               backing_reset_s=reset_s, correct=True))
     measured = [s for s in stats if not s["prefill"]]
     assert evictions > 0 and sum(s["pre_call_misses"] for s in measured) > 0
@@ -260,11 +312,20 @@ def main():
         conditioning.update(pool_after=pool_state(), memory_after=memory_info(),
                             torch_all_phase_peak_reserved=max(conditioning["torch_warm_peak_reserved"], torch.cuda.max_memory_reserved()),
                             torch_all_phase_peak_allocated=max(conditioning["torch_warm_peak_allocated"], torch.cuda.max_memory_allocated()))
+    if args.standalone:
+        standalone_memory.update(pool_after=pool_state(), cuda_after=memory_info())
+        if cache:
+            current, peak = (size * 4)(), (size * 4)()
+            lib.epoch_allocation_state.argtypes = [ptr, ctypes.POINTER(size), ctypes.POINTER(size)]
+            lib.epoch_allocation_state.restype = ctypes.c_int
+            assert lib.epoch_allocation_state(cache, current, peak) == 0
+            standalone_memory.update(allocator_types=["Device", "Pinned", "Host", "Managed"], allocator_current=list(current), allocator_peak=list(peak))
     output = dict(
         common_conditioning=conditioning, process_id=os.getpid(), phase="AE1_batch_epoch_control", arm=args.arm, workload=args.workload,
         protocol_revision=("batch_epoch_v4_common_runtime_and_probes" if args.common_condition else "batch_epoch_v2_native_initial_offset"), native_initial_timestep=native_initial_timestep,
-        resident_scores_checked=checked_scores, score_oracle_pass=True, score_policy="batch_epoch_pre_admission_hit_refresh",
-        native_python_source_sha256=digest(inspect.getfile(type(native))),
+        resident_scores_checked=checked_scores, score_oracle_pass=True,
+        score_policy=("batch_epoch_post_lookup_upsert_refresh_without_hit_preprotection" if args.dual else "batch_epoch_pre_admission_hit_refresh"),
+        native_python_source_sha256=native_source_hash,
         seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
         requests=args.steps * n, cache_rows=tables * rows,
         tables=tables, vocabulary_per_table=vocab, cache_rows_per_table=rows,
@@ -273,24 +334,31 @@ def main():
         cache_payload_bytes=tables * rows * dim * 4,
         backing_bytes=backing.numel() * 4, backing_type="native TBE managed UVM",
         backing_reset="CPU prefetch before every batch; reset excluded from service",
-        mirrored_allocations="native TBE and HKV cache allocated in every arm; one inactive",
+        mirrored_allocations=("only active cache; HKV arm retains native managed backing after carrier deletion" if args.standalone else "native TBE and HKV cache allocated in every arm; one inactive"),
+        standalone=args.standalone, dual=args.dual,
+        resident_audit=("dense_numpy_exact_all_residents" if args.array_audit else "python_dictionary_exact_all_residents"),
+        standalone_memory=standalone_memory,
+        setup_torch_peak_reserved=setup_torch_peak_reserved,
+        setup_torch_peak_allocated=setup_torch_peak_allocated,
         torch_peak_reserved=torch.cuda.max_memory_reserved(),
         torch_peak_allocated=torch.cuda.max_memory_allocated(),
-        epoch_peak_bytes=lib.epoch_peak_bytes(cache),
+        epoch_peak_bytes=lib.epoch_peak_bytes(cache) if cache else 0,
         service_phase_peak_rss_bytes=service_phase_peak_rss,
         process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
         misses=sum(s["pre_call_misses"] for s in measured), evictions_lower_bound=evictions,
         service_s=sum(s["service_s"] for s in measured), stats=stats,
-        native_class=f"{type(native).__module__}.{type(native).__qualname__}",
+        native_class=native_class,
         torch=torch.__version__, fbgemm=importlib.metadata.version("fbgemm-gpu"),
         loaded_objects=loaded, source_sha256=digest(__file__), bridge_sha256=digest(path),
         formal_admissible=False,
         unresolved=["native transient physical HBM/host peak not exhaustively bounded",
                     "32-way native vs 128-way HKV geometry and hash differ",
                     "native32-way vs HKV128-way hashes and equal-score admission/tie handling differ",
-                    "mirrored control allocation/common conditioning is not standalone product provisioning"],
+                    ("standalone cache rows are not yet optimized against a shared total budget" if args.standalone else "mirrored control allocation/common conditioning is not standalone product provisioning")]
+                   + (["dual native API lacks pre-admission assign_scores; hit protection order differs from TBE and single control"] if args.dual else []),
     )
-    lib.epoch_delete(cache)
+    if cache:
+        lib.epoch_delete(cache)
     print(json.dumps(output), flush=True)
 
 
