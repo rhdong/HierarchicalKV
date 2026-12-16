@@ -310,3 +310,10 @@ Additional bounded checks
   against the baseline and random_full_pair header sets produced by
   prepare_review_variant.py. Use identical prefill, traces and device budgets.
   Compare full CPU-return time and natural misses under the same service.
+
+The optional third argument `single` to `public_lock_progress` limits the
+predecessor to one block so the read can be acquired while the delay is still
+pending. Record both pending events and the number of entered updaters before
+interpreting a waiting window. The `--audit-duplicates` read-through diagnostic
+checks exported keys against the table count, all resident values and per-call
+hit masks. It does not replace the original uninstrumented failure record.

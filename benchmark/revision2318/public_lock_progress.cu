@@ -20,7 +20,9 @@ __global__ void finite_predecessor(unsigned long long ticks) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 3) return 2;
+  if (argc != 3 && argc != 4) return 2;
+  bool one_block = argc == 4 && std::string(argv[3]) == "single";
+  if (argc == 4 && !one_block) return 2;
   int n = std::stoi(argv[1]), ms = std::stoi(argv[2]);
   if (n < 1 || n > 128 || ms < 0 || ms > 1000) return 2;
   cudaDeviceProp prop;
@@ -85,9 +87,9 @@ int main(int argc, char** argv) {
   int active = 0;
   CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
       &active, finite_predecessor, 1024, 0));
+  int blocks = one_block ? 1 : active * prop.multiProcessorCount;
   if (ms) {
-    finite_predecessor<<<active * prop.multiProcessorCount, 1024, 0, read>>>(
-        ms * 1000000ULL);
+    finite_predecessor<<<blocks, 1024, 0, read>>>(ms * 1000000ULL);
     CUDA_CHECK(cudaGetLastError());
   }
   CUDA_CHECK(cudaEventRecord(predecessor, read));
@@ -97,6 +99,10 @@ int main(int argc, char** argv) {
   if (status != cudaErrorNotReady) CUDA_CHECK(status);
   std::fprintf(stderr, "find returned release_event=%s\n",
                cudaGetErrorName(status));
+  auto before_go = cudaEventQuery(predecessor);
+  if (before_go != cudaErrorNotReady) CUDA_CHECK(before_go);
+  std::fprintf(stderr, "before_go predecessor=%s blocks=%d\n",
+               cudaGetErrorName(before_go), ms ? blocks : 0);
   go = true;
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   std::fprintf(stderr,

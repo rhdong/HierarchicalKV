@@ -40,7 +40,10 @@ def main():
     parser.add_argument("--steps", type=int, default=256)
     parser.add_argument("--dedup", action="store_true", help="Deduplicate HKV batch on GPU before service, and expand complete returns")
     parser.add_argument("--diagnostic-phases", action="store_true", help="Synchronize and log native stages; never use these times for ranking")
+    parser.add_argument("--audit-duplicates", action="store_true",
+                        help="Verify all exported keys, values and hit masks outside service timing")
     args = parser.parse_args()
+    assert not args.audit_duplicates or args.arm == "hkv"
     assert not args.diagnostic_phases or args.arm == "hkv"
     print("phase=imports_done", file=sys.stderr, flush=True)
     assert torch.cuda.get_device_name(0) == "NVIDIA H100 NVL"
@@ -143,6 +146,16 @@ def main():
                 misses = int((~found_for_request).sum())
                 count = lib.hkv_export(cache, ek.numel(), ek.data_ptr(), ev.data_ptr(), es.data_ptr())
                 after = set(ek[:count].cpu().tolist())
+                if args.audit_duplicates:
+                    print(f"phase=audit step={step} exported={count} distinct={len(after)}",
+                          file=sys.stderr, flush=True)
+                    assert count == len(after) == lib.hkv_size(cache), "duplicate or missing resident"
+                    assert torch.equal(found_for_request.cpu(), torch.tensor(
+                        [int(k) in prior for k in cpu_keys])), "pre-call hit mask mismatch"
+                    resident = ek[:count].cpu()
+                    assert ((resident >= 0) & (resident < tables * vocab)).all()
+                    assert torch.equal(ev[:count].cpu(), (resident[:, None] * dim +
+                                       torch.arange(dim)[None, :]).float()), "incorrect exported value"
                 evictions += len(prior - after)
                 prior = after
             stats.append(dict(step=step, requests=n, pre_call_misses=misses,
@@ -163,6 +176,7 @@ def main():
     output = dict(
         process_id=os.getpid(), phase="AE1_common_uvm_readthrough", arm=args.arm, workload=args.workload,
         diagnostic_stage_synchronization=args.diagnostic_phases,
+        duplicate_audit=args.audit_duplicates,
         seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
         requests=args.steps * n, cache_rows=tables * rows,
         cache_payload_bytes=tables * rows * dim * 4,
