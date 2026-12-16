@@ -292,3 +292,21 @@ backchecked. These non-evicting dictionary controls answer work-accounting
 questions at one point; they do not reproduce the original full Figure 6 or
 establish an equal-budget product/cache ranking. Endpoint memory is not a
 transient peak; separate allocation traces are diagnostic only.
+
+Additional bounded checks
+
+* `public_lock_progress WORKERS PREDECESSOR_MS` submits a real find followed by
+  disjoint one-key assigns on other streams. Check both value generations.
+  The bounded predecessor delays the queued lookup. The reported block count
+  is an occupancy-model limit. This test cannot establish global progress.
+* Build the existing `hkv_bridge.cu` with `-DHKV2318_STAGE_EVENTS` to record
+  completion events in the diagnostic path. The `--diagnostic-phases` option
+  then queues all phases before polling the events. Do not rank its timings.
+* Append `metadata` to the selector driver arguments for a placement control
+  that changes only the aligned digest/key/score slab bases. In this mode
+  both arms allocate the same padding. Each allocation contains one bucket
+  of 128 slots. Validate the count of 2176-byte slabs and the address residues.
+* For the online two-choice control, build the same batch-epoch bridge
+  against the baseline and random_full_pair header sets produced by
+  prepare_review_variant.py. Use identical prefill, traces and device budgets.
+  Compare full CPU-return time and natural misses under the same service.

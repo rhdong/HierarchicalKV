@@ -24,12 +24,21 @@ void require(bool ok, const char* s) {
 }
 struct PlacementAllocator : DefaultAllocator {
   size_t shift;
+  // In the pinned core with one bucket per allocation a 128-slot digest,
+  // key and score slab is exactly 128*(1+8+8) bytes.
+  static constexpr size_t metadata_bytes = 128 * 17;
+  size_t metadata_count = 0;
+  bool metadata_only;
   std::map<void*, void*> original;
   std::vector<size_t> device_alignment;
-  explicit PlacementAllocator(size_t offset) : shift(offset) {}
-  void remember(MemoryType t, void** p, void* base) {
+  explicit PlacementAllocator(size_t offset, bool only)
+      : shift(offset), metadata_only(only) {}
+  void remember(MemoryType t, void** p, void* base, size_t n) {
     if (t == Device) {
-      *p = static_cast<unsigned char*>(base) + shift;
+      bool slab = n == metadata_bytes;
+      if (slab) ++metadata_count;
+      *p = static_cast<unsigned char*>(base) +
+           ((slab || !metadata_only) ? shift : 0);
       require(reinterpret_cast<uintptr_t>(*p) % 128 == 0,
               "device placement must preserve 128-byte alignment");
       device_alignment.push_back(reinterpret_cast<uintptr_t>(*p) % 256);
@@ -47,15 +56,16 @@ struct PlacementAllocator : DefaultAllocator {
   void alloc(MemoryType t, void** p, size_t n,
              unsigned int f = cudaHostAllocDefault) override {
     void* raw;
-    DefaultAllocator::alloc(t, &raw, n + (t == Device ? shift : 0), f);
-    remember(t, p, raw);
+    DefaultAllocator::alloc(
+        t, &raw, n + (t == Device ? (metadata_only ? 128 : shift) : 0), f);
+    remember(t, p, raw, n);
   }
   void alloc_async(MemoryType t, void** p, size_t n,
                    cudaStream_t stream) override {
     void* raw;
-    DefaultAllocator::alloc_async(t, &raw, n + (t == Device ? shift : 0),
-                                  stream);
-    remember(t, p, raw);
+    DefaultAllocator::alloc_async(
+        t, &raw, n + (t == Device ? (metadata_only ? 128 : shift) : 0), stream);
+    remember(t, p, raw, n);
   }
   void free(MemoryType t, void* p) override {
     DefaultAllocator::free(t, base(p));
@@ -66,7 +76,7 @@ struct PlacementAllocator : DefaultAllocator {
 };
 int main(int argc, char** argv) {
   try {
-    require(argc == 8,
+    require(argc == 8 || (argc == 9 && std::string(argv[8]) == "metadata"),
             "usage: selector <float-dim> <load> <batch> <seed> "
             "<base-offset0|128> <trials> <input-dump>");
     size_t dim = std::stoull(argv[1]), batch = std::stoull(argv[3]);
@@ -100,7 +110,7 @@ int main(int argc, char** argv) {
     dump.write(reinterpret_cast<const char*>(header), sizeof(header));
     dump.write(reinterpret_cast<const char*>(initial.data()),
                initial.size() * sizeof(K));
-    PlacementAllocator allocator(offset);
+    PlacementAllocator allocator(offset, argc == 9);
     HashTableOptions options;
     options.init_capacity = options.max_capacity = CAP;
     options.dim = dim;
@@ -108,7 +118,11 @@ int main(int argc, char** argv) {
     options.max_hbm_for_vectors = CAP * dim * sizeof(float);
     options.api_lock = true;
     HashTable<K, float, S, EvictStrategy::kCustomized> table;
+    options.num_of_buckets_per_alloc = 1;
     table.init(options, &allocator);
+    if (argc == 9)
+      require(allocator.metadata_count == buckets,
+              "unexpected metadata allocation count");
     K* keys;
     S* scores;
     float* values;
@@ -222,9 +236,10 @@ int main(int argc, char** argv) {
     field("final_occupancy", occupancy);
     field("final_fresh_backcheck_survivors", final_backcheck_survivors);
     field("table_device_allocation_mod256", allocator.device_alignment);
-    std::cout << ",\"placement_scope\":\"all table allocator device bases; "
-                 "128-byte alignment preserved; no atomic-unit attribution\"}"
-              << std::endl;
+    std::cout << ",\"metadata_allocations\":" << allocator.metadata_count
+              << ",\"placement_scope\":\""
+              << (argc == 9 ? "metadata slabs only" : "all table device bases")
+              << "\"}" << std::endl;
     CUDA_CHECK(cudaEventDestroy(begin));
     CUDA_CHECK(cudaEventDestroy(end));
     CUDA_CHECK(cudaFree(keys));

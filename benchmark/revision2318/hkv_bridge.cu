@@ -1,6 +1,8 @@
+#include <chrono>
 #include <cstdio>
 #include <map>
 #include <string>
+#include <thread>
 #include "merlin_hashtable.cuh"
 using namespace nv::merlin;
 using K = uint64_t;
@@ -118,10 +120,48 @@ int hkv_readthrough(void* c, size_t n, K* keys, const V* backing, V* out,
     return 1;
   }
 }
+// Optional diagnostic: enqueue all three phases before polling their events.
+// Preserve the original service and keep all diagnostic times out of rankings.
+#ifdef HKV2318_STAGE_EVENTS
+static void observe_service(Cache* cache, size_t n, K* keys, const V* backing,
+                            V* out, bool* found, bool unique) {
+  cudaEvent_t done[3];
+  for (auto& event : done)
+    CUDA_CHECK(cudaEventCreateWithFlags(&event, cudaEventDisableTiming));
+  std::fprintf(stderr, "enqueue=find\\n");
+  cache->table.find(n, keys, out, found, nullptr, 0);
+  CUDA_CHECK(cudaEventRecord(done[0]));
+  std::fprintf(stderr, "enqueue=gather\\n");
+  gather_missing<<<(n * 32 + 255) / 256, 256>>>(n, keys, backing, found, out);
+  CUDA_CHECK(cudaGetLastError());
+  CUDA_CHECK(cudaEventRecord(done[1]));
+  std::fprintf(stderr, "enqueue=upsert\\n");
+  cache->table.insert_or_assign(n, keys, out, nullptr, 0, unique);
+  CUDA_CHECK(cudaEventRecord(done[2]));
+  std::fprintf(stderr, "enqueue=complete\\n");
+  for (int i = 0; i < 3; ++i) {
+    while (true) {
+      auto result = cudaEventQuery(done[i]);
+      if (result == cudaSuccess) break;
+      if (result != cudaErrorNotReady) CUDA_CHECK(result);
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    std::fprintf(stderr, "complete=%s\\n",
+                 i == 0 ? "find" : (i == 1 ? "gather" : "upsert"));
+    CUDA_CHECK(cudaEventDestroy(done[i]));
+  }
+  CUDA_CHECK(cudaDeviceSynchronize());
+}
+#endif
 // Diagnostic-only synchronous boundaries. This is never a performance arm.
 int hkv_readthrough_diagnostic(void* c, size_t n, K* keys, const V* backing,
                                V* out, bool* found, bool unique) {
   try {
+#ifdef HKV2318_STAGE_EVENTS
+    observe_service(static_cast<Cache*>(c), n, keys, backing, out, found,
+                    unique);
+    return 0;
+#endif
     auto& t = static_cast<Cache*>(c)->table;
     std::fprintf(stderr, "native_phase=find_begin\n");
     std::fflush(stderr);
