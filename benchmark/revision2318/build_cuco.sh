@@ -14,3 +14,6 @@ mkdir -p "$out"
   -I"$cuco/include" "$src/cuco_indexed.cu" -o "$out/cuco_indexed"
 git -C "$cuco" rev-parse HEAD > "$out/cuco-revision.txt"
 git -C "$cccl" rev-parse HEAD > "$out/cccl-revision.txt"
+"${NVCC:-nvcc}" -std=c++17 -O3 -arch=sm_90 --expt-extended-lambda \
+  -I"$cccl/libcudacxx/include" -I"$cccl/thrust" -I"$cccl/cub" \
+  -I"$cuco/include" "$src/cuco_rebuild_review.cu" -o "$out/cuco_rebuild_review"

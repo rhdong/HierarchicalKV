@@ -250,3 +250,45 @@ source-level gather payload bytes (when observable) and unknown physical backing
 traffic. Requested payload is not a PCIe traffic counter. Per-call resident-set
 loss is a lower bound on evictions, so churn followed by reinsertion is not
 silently counted as zero hardware replacement work.
+
+`policy_quality_review KIND POLICY WRITE_SEED QUERY_SEED INPUT_DUMP` provides
+only the requested five-policy quality/reference control. `KIND` is `semantic`
+(no eviction, exact LFU counters) or `quality` (capacity 16384, U/C=10,
+sequential prefill, 5C Zipf-0.99 writes, 40960 frozen queries). Policies 0–4 are
+LRU, LFU, epoch-LRU, epoch-LFU and customized monotonic scores. Logical epochs
+advance every 128 requests (four in the semantic qualification); contiguous
+unique segments preserve every occurrence and frequency increment. The common
+fully associative write-LRU reference is not a universal upper bound for LFU.
+Eviction-mode LFU counters are bounded by lifetime frequency, not asserted to
+retain counts across evictions. Epoch-LFU retains low frequency bits across
+epoch changes in the pinned implementation. Frozen queries do not change cache
+membership. This diagnostic makes no throughput or original-scale reproduction
+claim; input dumps must match across policies for each seed.
+
+`cuco_rebuild_review LOAD SEED KNOWN_MISS` is built by `build_cuco.sh` with the
+same explicitly supplied dependencies. It measures only requested headroom
+controls (load 0.5/0.8), 524288 retained rows, 32-float values, batch 65536, four
+generations and three clear/reinsert maintenance events, each separated by 32
+queries. `KNOWN_MISS` selects all-hit (0) or 25% known misses (1). Retained sets
+and immutable values are preselected; replacement selection and missing-value
+fetch are excluded. Thus maintenance cost is a lower bound, not complete cache
+service cost. Key lookup, gather and full CPU return are reported separately;
+client-visible time includes a maintenance event on the first query after each
+rebuild. Every retained key/index and every returned vector is checked.
+The endpoint device-memory delta is not a transient peak; use a separate
+allocation trace for that diagnostic. Neither this driver nor its profiler run
+establishes a product ranking against HKV.
+
+`build_baseline_work.sh OUT WARPCORE BGHT HELPERS KISS_RNG CCCL` builds the
+three explicit-dependency `baseline_work_0/1/2` representative controls.
+Each accepts `SEED INPUT_DUMP`: requested capacity 1048576, 524288 successfully
+retained rows, batch 65536, float32 dimension 32, one warmup and 32 measured
+all-hit queries. Every inserted key/value and complete query vector is checked.
+WarpCore returns inline values; BGHT and BP2HT store indices and use a separate
+GPU gather. CUDA-event lookup/inline-value and gather durations are distinct
+from host-wall full CPU return (which includes event recording/synchronization).
+Constructor capacity rounding is reported, and the full retained set is
+backchecked. These non-evicting dictionary controls answer work-accounting
+questions at one point; they do not reproduce the original full Figure 6 or
+establish an equal-budget product/cache ranking. Endpoint memory is not a
+transient peak; separate allocation traces are diagnostic only.
