@@ -135,3 +135,16 @@ and balances the default async-pool reservation that an inactive cache construct
 alone does not create. Report this conditioning separately from default native
 behavior and retain hash/associativity/tie and physical-hard-bound limitations.
 It is not an optimal standalone product provisioning claim.
+
+Conditioning also executes export, mask and resident-score probes in both arms.
+Their lazy code allocation must not be mistaken for service memory growth.
+The earlier service-only conditioning cohort remains a separate result.
+
+`concurrency_hot_correctness` is a separate correctness control with resident
+shared reader keys. Writers own disjoint regions, the insert API upserts existing
+keys, and readers wait for every writer's first completed update. Sixteen-call
+round barriers force finite progress. Every read must hit an updated generation;
+quiescent membership and the exact final generation of every key are checked.
+This does not replace the fresh-ingestion performance matrix or prove safety for
+multiple writers concurrently updating the same key. No performance conclusion
+is taken from this coordinated control.

@@ -119,6 +119,7 @@ def main():
         # trajectory and align that cadence before replaying from empty caches.
         warm_calls = ((len(traces) + 6) // 7) * 7
         print("phase=common_conditioning_begin", file=sys.stderr, flush=True)
+        warm_last_epoch = {}
         with torch.no_grad():
             for warm_step in range(warm_calls):
                 raw = traces[warm_step % len(traces)]
@@ -132,7 +133,20 @@ def main():
                 control_result = values[:uk.numel()].index_select(0, inverse).cpu()
                 expected = (ck[:, None] * dim + torch.arange(dim)[None, :]).float()
                 assert torch.equal(native_result, expected) and torch.equal(control_result, expected)
+                # Condition the measurement probes too: export, bool-mask
+                # expansion/reduction and CPU score snapshots have lazy kernels.
+                warm_last_epoch.update((int(k), warm_base + warm_step + 1) for k in ck)
+                mask = found[:uk.numel()].index_select(0, inverse)
+                int((~mask).sum())
+                count = lib.epoch_export(cache, ek.numel(), ek.data_ptr(), ev.data_ptr(), es.data_ptr())
+                epoch_pairs = list(zip(ek[:count].cpu().tolist(), es[:count].cpu().tolist()))
+                native_keys = native.lxu_cache_state.flatten().cpu().tolist()
+                native_scores = native.lxu_state.flatten().cpu().tolist()
+                native_pairs = [(int(k), int(v)) for k, v in zip(native_keys, native_scores) if k != -1]
+                for key, score in epoch_pairs + native_pairs:
+                    assert score == warm_last_epoch[key], "conditioning score mismatch"
             del ck, gk, nk, native_result, uk, inverse, control_result, expected
+            del mask, epoch_pairs, native_keys, native_scores, native_pairs, warm_last_epoch
             native.reset_cache_states()
             assert lib.epoch_clear(cache) == 0, lib.hkv_error()
             assert lib.epoch_size(cache) == 0
@@ -232,7 +246,7 @@ def main():
                             torch_all_phase_peak_allocated=max(conditioning["torch_warm_peak_allocated"], torch.cuda.max_memory_allocated()))
     output = dict(
         common_conditioning=conditioning, process_id=os.getpid(), phase="AE1_batch_epoch_control", arm=args.arm, workload=args.workload,
-        protocol_revision=("batch_epoch_v3_common_runtime" if args.common_condition else "batch_epoch_v2_native_initial_offset"), native_initial_timestep=native_initial_timestep,
+        protocol_revision=("batch_epoch_v4_common_runtime_and_probes" if args.common_condition else "batch_epoch_v2_native_initial_offset"), native_initial_timestep=native_initial_timestep,
         resident_scores_checked=checked_scores, score_oracle_pass=True, score_policy="batch_epoch_pre_admission_hit_refresh",
         native_python_source_sha256=digest(inspect.getfile(type(native))),
         seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
