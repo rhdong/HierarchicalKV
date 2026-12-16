@@ -39,6 +39,7 @@ def main():
     parser.add_argument("seed", type=int)
     parser.add_argument("--steps", type=int, default=256)
     parser.add_argument("--dedup", action="store_true", help="Deduplicate HKV batch on GPU before service, and expand complete returns")
+    parser.add_argument("--common-condition", action="store_true", help="Condition both engines and reset both caches before measurement")
     args = parser.parse_args()
     print("phase=imports_done", file=sys.stderr, flush=True)
     assert torch.cuda.get_device_name(0) == "NVIDIA H100 NVL"
@@ -86,6 +87,13 @@ def main():
     ]:
         getattr(lib, name).argtypes = types
         getattr(lib, name).restype = ret
+    if args.common_condition:
+        lib.epoch_clear.argtypes = [ptr]
+        lib.epoch_clear.restype = ctypes.c_int
+        lib.epoch_pool_state.argtypes = [ctypes.POINTER(size)] * 3
+        lib.epoch_pool_state.restype = ctypes.c_int
+        lib.epoch_memory_info.argtypes = [ctypes.POINTER(size)] * 2
+        lib.epoch_memory_info.restype = ctypes.c_int
     cache = lib.epoch_create(tables * rows)
     assert cache, lib.hkv_error()
     assert lib.hkv_managed_info(backing.data_ptr()) == 3, "managed backing required"
@@ -95,13 +103,54 @@ def main():
     ev = torch.empty((tables * rows, dim), device="cuda")
     es = torch.empty_like(ek)
     offsets = torch.arange(n + 1, dtype=torch.int64, device="cuda")
+    request_scores = torch.empty(n, dtype=torch.int64, device="cuda")
+    conditioning = None
+    def pool_state():
+        r, u, h = size(), size(), size()
+        assert lib.epoch_pool_state(ctypes.byref(r), ctypes.byref(u), ctypes.byref(h)) == 0
+        return dict(reserved=r.value, used=u.value, high=h.value)
+    def memory_info():
+        f, t = size(), size()
+        assert lib.epoch_memory_info(ctypes.byref(f), ctypes.byref(t)) == 0
+        return dict(free=f.value, total=t.value, used=t.value-f.value)
+    if args.common_condition:
+        warm_base = int(native.timestep)
+        # c791's kernel-selection cadence is seven calls. Cover the entire
+        # trajectory and align that cadence before replaying from empty caches.
+        warm_calls = ((len(traces) + 6) // 7) * 7
+        print("phase=common_conditioning_begin", file=sys.stderr, flush=True)
+        with torch.no_grad():
+            for warm_step in range(warm_calls):
+                raw = traces[warm_step % len(traces)]
+                ck = torch.from_numpy(raw.reshape(-1).copy())
+                gk = ck.cuda()
+                nk = (ck % vocab).cuda()
+                native_result = native(nk, offsets).cpu()
+                uk, inverse = torch.unique(gk, sorted=True, return_inverse=True)
+                request_scores[:uk.numel()].fill_(warm_base + warm_step + 1)
+                assert lib.epoch_readthrough(cache, uk.numel(), uk.data_ptr(), backing.data_ptr(), values.data_ptr(), found.data_ptr(), request_scores.data_ptr()) == 0, lib.hkv_error()
+                control_result = values[:uk.numel()].index_select(0, inverse).cpu()
+                expected = (ck[:, None] * dim + torch.arange(dim)[None, :]).float()
+                assert torch.equal(native_result, expected) and torch.equal(control_result, expected)
+            del ck, gk, nk, native_result, uk, inverse, control_result, expected
+            native.reset_cache_states()
+            assert lib.epoch_clear(cache) == 0, lib.hkv_error()
+            assert lib.epoch_size(cache) == 0
+            assert bool((native.lxu_cache_state == -1).all())
+            assert lib.hkv_backing_to_cpu(backing.data_ptr(), backing.numel() * 4) == 0
+        torch.cuda.synchronize()
+        conditioning = dict(calls_per_engine=warm_calls,
+                            pool_before=pool_state(), memory_before=memory_info(),
+                            torch_warm_peak_reserved=torch.cuda.max_memory_reserved(),
+                            torch_warm_peak_allocated=torch.cuda.max_memory_allocated())
+        assert conditioning["pool_before"]["reserved"] >= 32 * 1024 * 1024
+        print("phase=common_conditioning_end", file=sys.stderr, flush=True)
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
     print("phase=ready", file=sys.stderr, flush=True)
     native_initial_timestep = int(native.timestep)
     stats, prior, evictions = [], set(), 0
     last_epoch = {}
-    request_scores = torch.empty(n, dtype=torch.int64, device="cuda")
     checked_scores = 0
     with torch.no_grad():
         for step, raw in enumerate(traces):
@@ -177,9 +226,13 @@ def main():
                 if filename not in loaded and pathlib.Path(filename).is_file():
                     loaded[filename] = digest(filename)
                     print("phase=hashed_object name=" + pathlib.Path(filename).name, file=sys.stderr, flush=True)
+    if args.common_condition:
+        conditioning.update(pool_after=pool_state(), memory_after=memory_info(),
+                            torch_all_phase_peak_reserved=max(conditioning["torch_warm_peak_reserved"], torch.cuda.max_memory_reserved()),
+                            torch_all_phase_peak_allocated=max(conditioning["torch_warm_peak_allocated"], torch.cuda.max_memory_allocated()))
     output = dict(
-        process_id=os.getpid(), phase="AE1_batch_epoch_control", arm=args.arm, workload=args.workload,
-        protocol_revision="batch_epoch_v2_native_initial_offset", native_initial_timestep=native_initial_timestep,
+        common_conditioning=conditioning, process_id=os.getpid(), phase="AE1_batch_epoch_control", arm=args.arm, workload=args.workload,
+        protocol_revision=("batch_epoch_v3_common_runtime" if args.common_condition else "batch_epoch_v2_native_initial_offset"), native_initial_timestep=native_initial_timestep,
         resident_scores_checked=checked_scores, score_oracle_pass=True, score_policy="batch_epoch_pre_admission_hit_refresh",
         native_python_source_sha256=digest(inspect.getfile(type(native))),
         seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
@@ -202,7 +255,7 @@ def main():
         unresolved=["native transient physical HBM/host peak not exhaustively bounded",
                     "32-way native vs 128-way HKV geometry and hash differ",
                     "native32-way vs HKV128-way hashes and equal-score admission/tie handling differ",
-                    "mirrored control allocation is not standalone product provisioning"],
+                    "mirrored control allocation/common conditioning is not standalone product provisioning"],
     )
     lib.epoch_delete(cache)
     print(json.dumps(output), flush=True)

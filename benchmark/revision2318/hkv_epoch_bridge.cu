@@ -58,4 +58,29 @@ size_t epoch_peak_bytes(void* c) {
   return static_cast<EpochCache*>(c)->alloc.peak[Device];
 }
 void epoch_delete(void* c) { delete static_cast<EpochCache*>(c); }
+int epoch_clear(void* c) {
+  try {
+    static_cast<EpochCache*>(c)->table.clear(0);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    return 0;
+  } catch (const std::exception& e) {
+    error = e.what();
+    return 1;
+  }
+}
+int epoch_pool_state(size_t* reserved, size_t* used, size_t* high) {
+  cudaMemPool_t pool;
+  auto rc = cudaDeviceGetDefaultMemPool(&pool, 0);
+  if (rc != cudaSuccess) return int(rc);
+  rc = cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent,
+                               reserved);
+  if (rc != cudaSuccess) return int(rc);
+  rc = cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, used);
+  if (rc != cudaSuccess) return int(rc);
+  return int(
+      cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemHigh, high));
+}
+int epoch_memory_info(size_t* free_bytes, size_t* total_bytes) {
+  return int(cudaMemGetInfo(free_bytes, total_bytes));
+}
 }

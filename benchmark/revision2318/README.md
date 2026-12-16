@@ -125,3 +125,13 @@ Both arms validate every resident score against its last requested batch. Native
 TBE associativity/hash/tie handling and HKV's corresponding choices still differ.
 Keep this cohort separate from the native device-clock kLru prototype. Mirrored
 inactive allocations and physical-peak limitations remain explicit.
+
+`--common-condition` is an additional component control. Each fresh process runs
+both engines on the whole trajectory before measurement, then resets both caches
+and restores backing to CPU. Conditioning is rounded to the pinned core's
+seven-call selection cadence. It measures current/high CUDA pool reservation,
+Torch peaks including conditioning, and device memory snapshots. This exposes
+and balances the default async-pool reservation that an inactive cache constructor
+alone does not create. Report this conditioning separately from default native
+behavior and retain hash/associativity/tie and physical-hard-bound limitations.
+It is not an optimal standalone product provisioning claim.
