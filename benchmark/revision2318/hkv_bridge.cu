@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <map>
 #include <string>
 #include "merlin_hashtable.cuh"
@@ -111,6 +112,32 @@ int hkv_readthrough(void* c, size_t n, K* keys, const V* backing, V* out,
     CUDA_CHECK(cudaGetLastError());
     t.insert_or_assign(n, keys, out, nullptr, 0, unique);
     CUDA_CHECK(cudaDeviceSynchronize());
+    return 0;
+  } catch (const std::exception& e) {
+    error = e.what();
+    return 1;
+  }
+}
+// Diagnostic-only synchronous boundaries. This is never a performance arm.
+int hkv_readthrough_diagnostic(void* c, size_t n, K* keys, const V* backing,
+                               V* out, bool* found, bool unique) {
+  try {
+    auto& t = static_cast<Cache*>(c)->table;
+    std::fprintf(stderr, "native_phase=find_begin\n");
+    std::fflush(stderr);
+    t.find(n, keys, out, found, nullptr, 0);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    std::fprintf(stderr, "native_phase=find_end gather_begin\n");
+    std::fflush(stderr);
+    gather_missing<<<(n * 32 + 255) / 256, 256>>>(n, keys, backing, found, out);
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaDeviceSynchronize());
+    std::fprintf(stderr, "native_phase=gather_end upsert_begin\n");
+    std::fflush(stderr);
+    t.insert_or_assign(n, keys, out, nullptr, 0, unique);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    std::fprintf(stderr, "native_phase=upsert_end\n");
+    std::fflush(stderr);
     return 0;
   } catch (const std::exception& e) {
     error = e.what();

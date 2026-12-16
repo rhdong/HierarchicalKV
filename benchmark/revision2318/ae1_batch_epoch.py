@@ -38,6 +38,11 @@ def main():
     parser.add_argument("workload", choices=["uniform", "zipf", "shift"])
     parser.add_argument("seed", type=int)
     parser.add_argument("--steps", type=int, default=256)
+    parser.add_argument("--tables", type=int, default=26)
+    parser.add_argument("--vocab", type=int, default=4096)
+    parser.add_argument("--cache-rows", type=int, default=256, help="Resident rows per logical table")
+    parser.add_argument("--batch", type=int, default=64, help="Requests per logical table")
+    parser.add_argument("--prefill-steps", type=int, default=0, help="Uniform prefill calls excluded from reported service time")
     parser.add_argument("--dedup", action="store_true", help="Deduplicate HKV batch on GPU before service, and expand complete returns")
     parser.add_argument("--common-condition", action="store_true", help="Condition both engines and reset both caches before measurement")
     args = parser.parse_args()
@@ -48,15 +53,22 @@ def main():
     assert importlib.metadata.version("fbgemm-gpu") == "1.2.0+cu126"
     torch.set_num_threads(1)
     torch.cuda.init()
-    tables, vocab, rows, dim, batch = 26, 4096, 256, 32, 64
+    tables, vocab, rows, dim, batch = args.tables, args.vocab, args.cache_rows, 32, args.batch
+    assert min(tables, vocab, rows, batch, args.steps) > 0 and rows < vocab
+    assert tables * rows % 128 == 0, "Cache capacity must match complete native and HKV buckets"
     n = tables * batch
     rng = np.random.default_rng(args.seed)
+    assert args.prefill_steps >= 0
     local = rng.integers(vocab, size=(args.steps, tables, batch), dtype=np.int64)
     if args.workload != "uniform":
         weights = np.arange(1, vocab + 1, dtype=np.float64) ** -0.99
         local = rng.choice(vocab, size=local.shape, p=weights / weights.sum())
         if args.workload == "shift":
             local[args.steps // 2 :] = (local[args.steps // 2 :] + vocab // 2) % vocab
+    if args.prefill_steps:
+        prefill = np.random.default_rng(args.seed + 100000).integers(
+            vocab, size=(args.prefill_steps, tables, batch), dtype=np.int64)
+        local = np.concatenate((prefill, local))
     traces = local + np.arange(tables)[None, :, None] * vocab
     trace_hash = hashlib.sha256(traces.tobytes()).hexdigest()
     cfg = ExperimentConfig(
@@ -207,12 +219,14 @@ def main():
                 assert native.timestep == native_initial_timestep + step + 1, "native batch timestamp differs"
                 after = set(native.lxu_cache_state.cpu().flatten().tolist()) - {-1}
                 misses = sum(int(k) not in before for k in cpu_keys)
-                evictions += len(before - after)
+                if step >= args.prefill_steps:
+                    evictions += len(before - after)
             else:
                 misses = int((~found_for_request).sum())
                 count = lib.epoch_export(cache, ek.numel(), ek.data_ptr(), ev.data_ptr(), es.data_ptr())
                 after = set(ek[:count].cpu().tolist())
-                evictions += len(prior - after)
+                if step >= args.prefill_steps:
+                    evictions += len(prior - after)
                 prior = after
             if args.arm == "tbe":
                 resident_keys = native.lxu_cache_state.flatten().cpu().tolist()
@@ -225,10 +239,12 @@ def main():
             for key, score in pairs:
                 assert score == last_epoch[key], ("resident batch score mismatch", step, key, score, last_epoch[key])
             checked_scores += len(pairs)
-            stats.append(dict(step=step, requests=n, pre_call_misses=misses,
+            stats.append(dict(step=step, prefill=step < args.prefill_steps,
+                              requests=n, pre_call_misses=misses,
                               occupancy=len(after), service_s=service_s,
                               backing_reset_s=reset_s, correct=True))
-    assert evictions > 0 and sum(s["pre_call_misses"] for s in stats) > 0
+    measured = [s for s in stats if not s["prefill"]]
+    assert evictions > 0 and sum(s["pre_call_misses"] for s in measured) > 0
     service_phase_peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     print("phase=hash_objects", file=sys.stderr, flush=True)
     loaded = {}
@@ -251,6 +267,9 @@ def main():
         native_python_source_sha256=digest(inspect.getfile(type(native))),
         seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
         requests=args.steps * n, cache_rows=tables * rows,
+        tables=tables, vocabulary_per_table=vocab, cache_rows_per_table=rows,
+        requests_per_table=batch, steps=args.steps,
+        prefill_steps=args.prefill_steps,
         cache_payload_bytes=tables * rows * dim * 4,
         backing_bytes=backing.numel() * 4, backing_type="native TBE managed UVM",
         backing_reset="CPU prefetch before every batch; reset excluded from service",
@@ -260,8 +279,8 @@ def main():
         epoch_peak_bytes=lib.epoch_peak_bytes(cache),
         service_phase_peak_rss_bytes=service_phase_peak_rss,
         process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
-        misses=sum(s["pre_call_misses"] for s in stats), evictions_lower_bound=evictions,
-        service_s=sum(s["service_s"] for s in stats), stats=stats,
+        misses=sum(s["pre_call_misses"] for s in measured), evictions_lower_bound=evictions,
+        service_s=sum(s["service_s"] for s in measured), stats=stats,
         native_class=f"{type(native).__module__}.{type(native).__qualname__}",
         torch=torch.__version__, fbgemm=importlib.metadata.version("fbgemm-gpu"),
         loaded_objects=loaded, source_sha256=digest(__file__), bridge_sha256=digest(path),

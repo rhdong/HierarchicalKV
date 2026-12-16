@@ -39,7 +39,9 @@ def main():
     parser.add_argument("seed", type=int)
     parser.add_argument("--steps", type=int, default=256)
     parser.add_argument("--dedup", action="store_true", help="Deduplicate HKV batch on GPU before service, and expand complete returns")
+    parser.add_argument("--diagnostic-phases", action="store_true", help="Synchronize and log native stages; never use these times for ranking")
     args = parser.parse_args()
+    assert not args.diagnostic_phases or args.arm == "hkv"
     print("phase=imports_done", file=sys.stderr, flush=True)
     assert torch.cuda.get_device_name(0) == "NVIDIA H100 NVL"
     torch.set_num_threads(1)
@@ -74,6 +76,7 @@ def main():
     for name, types, ret in [
         ("hkv_create", [size], ptr),
         ("hkv_readthrough", [ptr, size, ptr, ptr, ptr, ptr, ctypes.c_bool], ctypes.c_int),
+        ("hkv_readthrough_diagnostic", [ptr, size, ptr, ptr, ptr, ptr, ctypes.c_bool], ctypes.c_int),
         ("hkv_backing_to_cpu", [ptr, size], ctypes.c_int),
         ("hkv_managed_info", [ptr], ctypes.c_int),
         ("hkv_bytes", [ptr], size), ("hkv_peak_bytes", [ptr], size),
@@ -116,7 +119,8 @@ def main():
                 active_keys = keys
                 if args.dedup:
                     active_keys, inverse = torch.unique(keys, sorted=True, return_inverse=True)
-                assert lib.hkv_readthrough(
+                service = lib.hkv_readthrough_diagnostic if args.diagnostic_phases else lib.hkv_readthrough
+                assert service(
                     cache, active_keys.numel(), active_keys.data_ptr(), backing.data_ptr(),
                     values.data_ptr(), found.data_ptr(), args.dedup,
                 ) == 0, lib.hkv_error()
@@ -158,6 +162,7 @@ def main():
                     print("phase=hashed_object name=" + pathlib.Path(filename).name, file=sys.stderr, flush=True)
     output = dict(
         process_id=os.getpid(), phase="AE1_common_uvm_readthrough", arm=args.arm, workload=args.workload,
+        diagnostic_stage_synchronization=args.diagnostic_phases,
         seed=args.seed, independent_N=1, trace_sha256=trace_hash, gpu_batch_dedup=args.dedup,
         requests=args.steps * n, cache_rows=tables * rows,
         cache_payload_bytes=tables * rows * dim * 4,
