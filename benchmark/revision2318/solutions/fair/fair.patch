@@ -1,0 +1,86 @@
+--- a/include/merlin/group_lock.cuh
++++ b/include/merlin/group_lock.cuh
+@@ -17,6 +17,7 @@
+ #pragma once
+ #include <atomic>
+ #include <cassert>
++#include <cstdint>
+ #include <mutex>
+ #include <system_error>
+ #include <thread>
+@@ -82,12 +83,14 @@
+   }
+
+   void lock_read() {
++    await_admission();
+     for (;;) {
+       while (h_update_count_.load(std::memory_order_acquire)) {
+       }
+       h_read_count_.fetch_add(1, std::memory_order_seq_cst);
+       if (h_update_count_.load(std::memory_order_seq_cst) == 0) {
+         {
++          advance_admission();
+           cudaStream_t stream = get_lock_stream();
+           group_lock::lock_read_kernel<<<1, 1, 0, stream>>>(d_update_count_,
+                                                             d_read_count_);
+@@ -105,12 +108,14 @@
+   }
+
+   void lock_update() {
++    await_admission();
+     for (;;) {
+       while (h_read_count_.load(std::memory_order_acquire)) {
+       }
+       h_update_count_.fetch_add(1, std::memory_order_seq_cst);
+       if (h_read_count_.load(std::memory_order_seq_cst) == 0) {
+         {
++          advance_admission();
+           cudaStream_t stream = get_lock_stream();
+           group_lock::lock_update_kernel<<<1, 1, 0, stream>>>(d_update_count_,
+                                                               d_read_count_);
+@@ -128,6 +133,7 @@
+   }
+
+   void lock_update_read() {
++    await_admission();
+     /* Lock unique flag */
+     bool expected = false;
+     while (!h_unique_flag_.compare_exchange_weak(expected, true,
+@@ -157,6 +163,7 @@
+       h_update_count_.fetch_sub(1, std::memory_order_acq_rel);
+     }
+
++    advance_admission();
+     {
+       cudaStream_t stream = get_lock_stream();
+       group_lock::lock_update_read_kernel<<<1, 1, 0, stream>>>(
+@@ -205,6 +212,29 @@
+   }
+
+  private:
++  // The head retains its turn while incompatible holders drain. They must
++  // never queue for a turn to release their host or device reservation.
++  void await_admission() noexcept {
++#ifdef MERLIN_FIFO_ADMISSION
++    const auto ticket = next_ticket_.fetch_add(1, std::memory_order_relaxed);
++    while (serving_.load(std::memory_order_acquire) != ticket) {
++      std::this_thread::yield();
++    }
++#endif
++  }
++
++  // Pass the turn after reserving the host role so compatible callers can
++  // still overlap their device acquisitions and work.
++  void advance_admission() noexcept {
++#ifdef MERLIN_FIFO_ADMISSION
++    serving_.fetch_add(1, std::memory_order_release);
++#endif
++  }
++
++#ifdef MERLIN_FIFO_ADMISSION
++  std::atomic<std::uint64_t> next_ticket_{0};
++  std::atomic<std::uint64_t> serving_{0};
++#endif
+   std::atomic<int> h_update_count_;
+   std::atomic<int> h_read_count_;
+   std::atomic<bool> h_unique_flag_;

@@ -1,0 +1,80 @@
+--- a/include/merlin/group_lock.cuh
++++ b/include/merlin/group_lock.cuh
+@@ -55,6 +55,11 @@
+  * - The `update_read_lock` is exclusive and used for special APIs (like
+  * `reserve` `erase` `clear` etc.)
+  */
++namespace admission_probe {
++inline thread_local std::atomic<bool>* arrived = nullptr;
++inline thread_local std::atomic<bool>* waiting = nullptr;
++}  // namespace admission_probe
++
+ class group_shared_mutex {
+  public:
+   group_shared_mutex(const group_shared_mutex&) = delete;
+@@ -217,7 +222,11 @@
+   void await_admission() noexcept {
+ #ifdef MERLIN_FIFO_ADMISSION
+     const auto ticket = next_ticket_.fetch_add(1, std::memory_order_relaxed);
++#endif
++    if (admission_probe::arrived) admission_probe::arrived->store(true);
++#ifdef MERLIN_FIFO_ADMISSION
+     while (serving_.load(std::memory_order_acquire) != ticket) {
++      if (admission_probe::waiting) admission_probe::waiting->store(true);
+       std::this_thread::yield();
+     }
+ #endif
+--- a/tests/group_lock_test.cc.cu
++++ b/tests/group_lock_test.cc.cu
+@@ -334,3 +334,51 @@
+   EXPECT_TRUE(multiple_update);
+   EXPECT_TRUE(multiple_read);
+ }
++
++TEST(GroupSharedMutexTest, WaitingIncompatibleRolePrecedesLaterArrivals) {
++  for (const auto& scenario : {"URU", "RUR", "UIU", "RIR"}) {
++    SCOPED_TRACE(scenario);
++    group_shared_mutex mutex;
++    int device;
++    CUDA_CHECK(cudaGetDevice(&device));
++    cudaStream_t streams[3];
++    for (auto& stream : streams) {
++      CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
++    }
++
++    phase_lock(mutex, scenario[0]);
++    std::atomic<bool> queued{false};
++    std::atomic<bool> follower_waiting_or_admitted{false};
++    std::atomic<int> sequence{0};
++    int order[2]{};
++    std::thread first([&] {
++      CUDA_CHECK(cudaSetDevice(device));
++      admission_probe::arrived = &queued;
++      phase_lock(mutex, scenario[1]);
++      order[0] = sequence.fetch_add(1);
++      phase_unlock(mutex, scenario[1], streams[1]);
++    });
++    while (!queued.load()) std::this_thread::yield();
++    std::thread later([&] {
++      CUDA_CHECK(cudaSetDevice(device));
++      admission_probe::waiting = &follower_waiting_or_admitted;
++      phase_lock(mutex, scenario[2]);
++      order[1] = sequence.fetch_add(1);
++      follower_waiting_or_admitted.store(true);
++      phase_unlock(mutex, scenario[2], streams[2]);
++    });
++
++    while (!follower_waiting_or_admitted.load()) std::this_thread::yield();
++    phase_unlock(mutex, scenario[0], streams[0]);
++    first.join();
++    later.join();
++    for (auto stream : streams) {
++      CUDA_CHECK(cudaStreamSynchronize(stream));
++      CUDA_CHECK(cudaStreamDestroy(stream));
++    }
++    EXPECT_EQ(order[0], 0);
++    EXPECT_EQ(order[1], 1);
++    EXPECT_EQ(mutex.read_count(), 0);
++    EXPECT_EQ(mutex.update_count(), 0);
++  }
++}
