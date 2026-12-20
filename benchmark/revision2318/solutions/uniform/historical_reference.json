@@ -1,0 +1,22 @@
+{
+  "scope": "historical full C8 service, not generic core only; delivery rerun required",
+  "independent_input_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "independent_N_per_budget": 5,
+  "source_sha256": {
+    "RESULT.md": "a22abd5db25dab2cdc40f05d19319568f03d41c6138143b1d90fe19c10b9cfa1",
+    "performance.csv": "6dac6d086d7d4fbe6516467f7c4608c22e775cbf29a350c874ffc5e6f203a4a2",
+    "performance-pairs.csv": "464ca6e54986623bb411949b484c21ade264484e76da9c861189b068dc8589a0",
+    "candidate-c8-build.json": "6de19a167e811f4b4a70b219f9a0e4a76187592ad80046bca7697af598862ee2",
+    "qualification.json": "3a34c1636b7e582f1289f5e1186a413618f8b9a38487f943450831e416e6ddbf"
+  },
+  "paired_throughput_geomean_vs_baseline": {
+    "384": 1.6790135146990692,
+    "512": 1.7142022529770815
+  }
+}
