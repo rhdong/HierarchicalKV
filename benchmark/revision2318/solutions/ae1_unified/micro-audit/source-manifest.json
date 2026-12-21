@@ -1,0 +1,31 @@
+{
+  "schema": "resident_snapshot_v1",
+  "compiled": false,
+  "GPU_runtime_N": 0,
+  "original_source": "perf/lookup.cu",
+  "original_source_sha256": "5a675e05853442a1c29f502327d2bd374c9f85eb8ff20e2ccb5189be61262e1c",
+  "audited_source": "micro-audit/audited-lookup.cu",
+  "audited_source_sha256": "317262adedbdf006afc1dfa760ac5bddc9555fe3c8149e936afa28e29be728f0",
+  "original_main_through_event_destroy_sha256": "532b239862315108d10c93f8c77b33391bdcea3c5a86025450bffa88ffc2541f",
+  "normalized_audited_main_through_event_destroy_sha256": "532b239862315108d10c93f8c77b33391bdcea3c5a86025450bffa88ffc2541f",
+  "original_gpu_audit_sha256": "f3eb8ab8aa3c694aea2b64b603dfda793bc07db3c84110a576f3413a558bc67b",
+  "original_GPU_audit_byte_identical": true,
+  "event_and_input_prefix_byte_identical_after_only_host_saves": true,
+  "only_loop_additions": [
+    "std::array<unsigned long long, 8> observed_hits{};",
+    "observed_hits[k] = hit;"
+  ],
+  "observer_after_all_8_event_intervals_and_event_destruction": true,
+  "resident_export_guard": "capacity=post; bounded writes plus overflow flag; count/uniqueness/inserted-range checks",
+  "matrix": {
+    "planned_processes": 92,
+    "regression_processes": 72,
+    "target_processes": 20,
+    "old_results_reused": false
+  },
+  "scripts_sha256": {
+    "build.sh": "7a8a7aaea1299fe7bc39dee5afad6ead6952efcaf4cb7ac2ddf78bdeddb52484",
+    "measure.sh": "36d2cb3fa10d342d31785df8d38a9d5422869ad7ed99e3ec3f25777f263d087c"
+  },
+  "fixed_true_cuco_sha256": "7042b233ec9010d19ceb509dbcdeeef999a09c45da3bafcac4ed44b626dacd61"
+}

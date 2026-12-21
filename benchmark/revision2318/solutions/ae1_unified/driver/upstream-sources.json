@@ -1,0 +1,31 @@
+{
+  "uniform_files": {
+    "compare_hkv.py": "cf204fbc6cec5ba560bf22b644d33499659b11057053052bddfcc0b6eb649c9f",
+    "overlap.cu": "ed233e501fec537b7803bd305a606aaa9d1b581b911cc4a38951a67aa402cf6e",
+    "historical_reference.json": "2520e78ff9cf287ddfb0aa26c435f6940385fab13b3f317c024b765fdba5d587",
+    "inject_overlay.py": "0a3683b95070532bf20deae9882004dad0d09d717a9170cd5569bc4f9e694903",
+    "compare_hugectr.py": "9add8db0f81e91282951256ef0c0a4f031feb6cbcff95f89eea46bda0675b5dc",
+    "overlap_constant.cu": "8afdc56e0dcb1853f27422bfcdcbf54d70318c4349f490553ff0a56ebfc3ee26",
+    "fused_kernel.inc": "54c9bb44de0ed49a37373bf08a7ed64ded953228c9aeddd81ebacc39e6885862",
+    "build.py": "339803286f0993bf96c01e195767de61e5436b78c38adc9a62d99e8ac0ba5ffb",
+    "hugectr_overlap.cu": "26f75268435a7f381fc29ba1773f85213c79816367ec68e37442e136aef42c17",
+    "epoch_bridge.cu": "ade57f3b0874dfe7980bade427fe88100a53f09d5ea89ae5acd9d56e1a083f83",
+    "hugectr_serial.cu": "60452387e4108d14f1c6683a5f6eaa11f7ce2ac4d8531bb88e134e39197b521f",
+    "manifest.json": "7f61d904b24a92122029f9150dedf0f16c1555b972661636d587a41e040f6cc3",
+    "run.py": "f9a014dcfa404198c9dfa0c0650d9a42c363e6f75eb3027066ddd1c43fc7a8ac",
+    "check_budget.py": "98122ead7d6129ea015a7f585ed0125b861451da841588e9af0c7b50f716d264",
+    "fused_methods.inc": "31176405f497897f138e75a666811f8f4324ebd2a38255305481d1e5a50b0860",
+    "README.md": "c62f3818122d014f97f9c7c11eee78711c8aad28e0220fca80b27bac8c4a3fc8",
+    "hkv_bridge.cu": "828bd967b11b1bb7ad8815e4cba85594a96e1a77cb5a3fa99be50607e4f43f22",
+    "tests/resource_unwind_test.cpp": "dd439c6a1b3cede4433b263c5f54e3bb54719e31d324732ccbcf532bc8de28e3",
+    "tests/extra-regression.cu": "bd5165fddf34e1510b0e99df77dc525540108f36961a18df6d35d73301f4dd04",
+    "tests/pipeline_test.cpp": "fa1473e86dc2b419073cef57cd646ec8549951af3dfe2dcb2ab1defc83c7dedd",
+    "tests/fused-check.cuh": "aa269839b8cbacd5d57da64ae97386b764ba7000d37f8f958928b2c9c7f777a5",
+    "tests/full-lfu-regression.cu": "7891040825bd626e1705d4d46cc5a4aa78c414220d0ffac2435c252908929564",
+    "tests/check_resource_unwind.py": "41142db867dab25b83a034bbdafbe4eee30b6344c576589258c41adf94869416",
+    "tests/full-boundary-regression.cu": "c5d69d79ea2c440d71222eb5bc835191e387cde8707592e2bbd9ff47ea3f3179",
+    "tests/regression.cu": "f7d815bd4fc38d370b57e37cc09e7855666e2ab01c7292fd2af14c570bc34eff"
+  },
+  "budget_protocol_sha256": "fcc6facd11a194fe24c325f475753b409910397f007fc3e41157197e92bff4cc",
+  "qualified": false
+}

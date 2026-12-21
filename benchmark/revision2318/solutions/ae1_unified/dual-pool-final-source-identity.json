@@ -1,0 +1,16 @@
+{
+  "old_revision": "c6c7b694f88f1636365f1814ba409fd9ce9f23f3",
+  "final_revision": "89ae69c1b0ea5de1e369113499f89f22c5f422fb",
+  "unchanged_service_callgraph_headers_sha256": {
+    "include/merlin_hashtable.cuh": "4446d416dbd76041396b601569cb1b660ebb18c58a02f8b9f0a5203106e2b288",
+    "include/merlin/core_kernels/dual_bucket_lookup.cuh": "69560adb4f0fe2e57a53269e8826e5d7bf1429127789cd1aa47e60b468b73f96",
+    "include/merlin/core_kernels/dual_bucket_upsert.cuh": "ed924737e00a78d0790e00f270fe0e4fb23f17ea0fb0fb0eac4a03f91be646a8",
+    "include/merlin/allocator.cuh": "78e172ad6275c171162ed45a71f73449bf80252d15c2d3fffbffbd0d2fd68505",
+    "include/merlin/memory_pool.cuh": "f25bcb737e56a3e828124a4cafbc9663c8d022af63e3a65b1e02b682c164aaff",
+    "include/merlin/group_lock.cuh": "c12d77929dc2124a2c8dd724f2fde4f16d6ec59fc16389421e7d6dea6e89a1fa"
+  },
+  "changed_files": [
+    "include/merlin/core_kernels/lookup.cuh",
+    "tests/low_load_lookup_test.cc.cu"
+  ]
+}

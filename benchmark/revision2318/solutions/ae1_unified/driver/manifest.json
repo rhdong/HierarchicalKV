@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "reviewed_core_revision": null,
+  "baseline_revision": "c149d942c7c8b8df061997471db2a5fca0da14dd",
+  "huge_source_root": "HugeCTR repository root containing gpu_cache",
+  "huge_source_sha256": {
+    "gpu_cache/include/gpu_cache_api.hpp": "5f2b7902d52a02692c42bfb36e63dabe73ad8829b8c182d7162aee1934ecf2ec",
+    "gpu_cache/include/hash_functions.cuh": "91c9c78fa8ea65ede6c1d4411d986771e20311b0bad6486add52ffeb00d2ad89",
+    "gpu_cache/include/nv_gpu_cache.hpp": "990962e3efb349f35dc11be46bffbd429032f4c2e25a5b1ca8004c180b69321f",
+    "gpu_cache/include/nv_util.h": "dcb87b7f8ff0ced46d782c163842e23989d3cd638ee08412870c987be1e13f33",
+    "gpu_cache/src/nv_gpu_cache.cu": "f7f295e8db9a358b83d55e699f0474090b61f4e11d5f485708e1a802f2ff0f2e"
+  },
+  "shared_source_sha256": {
+    "native_adapter/config.py": "f1401f667ffe928527a545e2e21181685863fa6b98be1a1e48a812aee1c76e6c",
+    "native_adapter/embedding_config.py": "ac1074ada9d93d98c04eb59832663b57611553fc7a8af03ce03305374eb20f63",
+    "native_adapter/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "resident_audit.py": "930edf6897cb4e0964954cd9ec6072a46313e34f9db95244833f978597083090",
+    "ae1_batch_epoch.py": "05b69a269dd2e53c0ed31649d8bd321c16a968ca0221262abe026adbacab1155"
+  },
+  "frozen_reference_sha256": {
+    "overlap_constant.cu": "f559fcb19338adc30166799e4df464fd1723eb4a70f54f5b65249bbcf3ff4829",
+    "overlap.cu": "09be943c25c55186d5396e5ea33a7342ca729cf41932fb8c681178a095fd89a1",
+    "hugectr_overlap.cu": "12f3f1898b33083ef69b7faa409160fad196f4030fc25188fbd63190dc59d28e",
+    "hugectr_serial.cu": "3452c2b54adf3c7e5a3fdcc580d5abf529b2ac1c4c2a2aa61d39e305bdc0a261",
+    "epoch_bridge.cu": "033167af8d4ceb8ef4e6b3887d725edae17d4dfa095605abe3e38456063c0e29",
+    "hkv_bridge.cu": "52ebe864525cb6db4fb62c21a00fa4996bd1e12fe6d3e276dbe80de76019f6f7",
+    "compare_hkv.py": "e95b44c4b8fa1a83a02d95dd2ccaca7801c6033b79cc790b3f2a73c78b5953e7",
+    "compare_hugectr.py": "8e3ff85648021867ae8dbb5c02a8a94151e513b1abd68a86d5c2512f1a84f683",
+    "tests/pipeline_test.cpp": "d1cada11fd662b814a5e78d87e0d8efb5763a6434c9d836d641d56fe8c895b05",
+    "check_budget.py": "98122ead7d6129ea015a7f585ed0125b861451da841588e9af0c7b50f716d264"
+  },
+  "workload": {
+    "tables": 26,
+    "vocabulary_per_table": 262144,
+    "batch_per_table": 8192,
+    "dimension": 32,
+    "steps": 64,
+    "seeds": [
+      42,
+      43,
+      44,
+      45,
+      46
+    ],
+    "budgets": {
+      "384": {
+        "hkv_rows": 61056,
+        "huge_rows": 76800,
+        "prefill": 19
+      },
+      "512": {
+        "hkv_rows": 96384,
+        "huge_rows": 112384,
+        "prefill": 28
+      }
+    }
+  },
+  "frozen_c8_header_sha256": {
+    "include/merlin_hashtable.cuh": "4afeb284b22468edabcc51b98f029bde0cf77835d951c54b1f1d42443d2bc468",
+    "include/merlin/core_kernels/update_score.cuh": "21795ac69569064f1417e90003b75e4a9dd86e0335e769fe3d62af1f692fd9c6"
+  },
+  "private_evaluation_domain": {
+    "workloads": [
+      "uniform",
+      "zipf",
+      "shift"
+    ],
+    "backends": [
+      "single-c8",
+      "dual-dedup",
+      "native-tbe",
+      "true-hugectr"
+    ],
+    "qualification_required": true
+  }
+}
