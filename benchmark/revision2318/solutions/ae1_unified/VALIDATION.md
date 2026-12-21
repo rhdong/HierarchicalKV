@@ -19,13 +19,31 @@ Full-library sanitizer qualification remains incomplete. The large unchanged
 `assign_score_test` allocation setup reported internal tracking-allocation
 errors in the original memcheck run. A complete eight-case retry with
 `--force-synchronization-limit 1024` reached its 7200-second limit without a
-complete final result. Its original native and synccheck runs passed; these do
-not replace the missing memcheck result. All original failures are retained.
+complete final result. The final unchanged eight-case retry at limit 8192 also
+timed out after 7200 seconds (exit 124): seven cases completed, the last case
+produced no round completion or final GoogleTest JSON. The original exit 86
+summary contained 771 errors, 770 printed internal allocation errors and one
+unexpanded unknown. The unknown is not classified as benign. Native and
+synccheck runs of all eight cases passed; they do not replace memcheck.
+All original failures remain in the verified evidence archive.
 
-The generalized AE1 service evaluator and post-timing lookup oracle have
-independent source reviews and CPU-only structural/compilation checks. The
-complete new service-domain qualification, 360-sample service matrix and
-92-process audited lookup matrix have not yet run. New performance N is zero.
-This source delivery makes no new speedup, all-favorable-result, release-safety,
-or manuscript-adoption claim. Fresh matching receipts are required before any
-measurement result can be accepted.
+The combined revision has now passed the original service-domain qualification:
+72 cells at seed42, including the preserved overlay/resource/pipeline/fused and
+sanitizer chain. The uninstrumented service matrix contains 360 distinct service
+processes, five input seeds per cell; the genuine 72 qualification samples are
+reused once and 288 fresh processes complete the matrix. All 720 service/budget
+commands returned zero, and the original numerical, order, mask, score,
+resident-uniqueness, trace, actual-GPU and budget gates passed.
+
+The separate lookup matrix passed 92 independent processes and its complete
+post-timing audits: 72 regression processes (N=3 per configuration) and 20 target
+processes (N=5 per arm). All HKV cells have complete resident-set/mask/bitwise
+checks; the frozen cuco executable passes the original 25% point and all-hit
+checks. Requested metadata flags alone are not accepted as dispatch proof.
+
+These are independent domain results with `full_library_qualified=false`.
+They do not turn the original allocation failure or either timeout into a pass.
+The Uniform service goal is met, but retained Zipf/shift single-path losses
+prevent an all-favorable AE1 conclusion. Results and immutable source/evidence
+hashes are in [results-20261221](results-20261221/README.md). No merge-readiness,
+release-safety or submitted-manuscript-adoption claim is made.

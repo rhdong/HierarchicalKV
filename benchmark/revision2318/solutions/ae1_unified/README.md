@@ -44,3 +44,8 @@ Requested low-load flags do not prove dispatch: AE1's original bucket counts
 are ineligible, and C8 bypasses ordinary `find`.
 
 Detailed executable arguments and limits are in `driver/README.md`.
+
+The combined-revision N=5 service results, retained losses and validation limits
+are in [results-20261221](results-20261221/README.md) and
+[VALIDATION.md](VALIDATION.md). Uniform complete-service gains include adapter
+changes; they must not be attributed to the generic core alone.

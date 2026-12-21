@@ -1,0 +1,73 @@
+budget_MiB,workload,arm,independent_N,classification,selected_control_set,matched_native_output_controls,mean_64_batch_total_service_s,mean_batch_ms,fastest_fixed_hugectr_arm,paired_throughput_gm_vs_fastest_hugectr,slower_than_fastest_hugectr
+384,uniform,single,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.07068747952580452,1.1044918675906956,huge-overlap,1.1427375906199937,False
+384,uniform,dual,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.19507277011871338,3.0480120331048965,huge-overlap,0.4140934202800923,True
+384,uniform,tbe,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.24414019398391246,3.8146905309986323,huge-overlap,0.33257549573322037,True
+384,uniform,huge-overlap,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.08077720180153847,1.2621437781490386,huge-overlap,1.0,False
+384,uniform,huge-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09009900875389576,1.4077970117796212,huge-overlap,0.8965378891185537,True
+384,uniform,huge-common-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09004357587546111,1.4069308730540797,huge-overlap,0.8970897048585181,True
+384,uniform,dual-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.13064840212464332,2.041381283197552,huge-overlap,0.6182793536396115,True
+384,uniform,tbe-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.12549252957105636,1.9608207745477557,huge-overlap,0.6436856728909143,True
+384,uniform,single-baseline,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.17727936580777168,2.7699900907464325,huge-overlap,0.45565326786798604,True
+384,uniform,single-core,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.1570105355232954,2.4532896175514907,huge-overlap,0.5144831471022167,True
+384,uniform,single-core-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.10259133614599705,1.6029896272812039,huge-overlap,0.7873683899122439,True
+384,uniform,single-core-optin,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.15571420602500438,2.4330344691406935,huge-overlap,0.518762297752544,True
+384,zipf,single,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.6509304704144597,10.170788600225933,huge-overlap,0.41106377774512765,True
+384,zipf,dual,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.1587889265269041,2.4810769769828767,huge-overlap,1.6850239566360798,False
+384,zipf,tbe,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.24060438368469478,3.7594434950733557,huge-overlap,1.1200316289348404,False
+384,zipf,huge-overlap,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.26758233588188884,4.1809739981545135,huge-overlap,1.0,False
+384,zipf,huge-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.2713887669146061,4.24044948304072,huge-overlap,0.985978266724521,True
+384,zipf,huge-common-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.2712308522313833,4.237982066115364,huge-overlap,0.9865430692177165,True
+384,zipf,dual-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09445422329008579,1.4758472389075905,huge-overlap,2.8326567304807777,False
+384,zipf,tbe-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09874754343181849,1.5429303661221638,huge-overlap,2.709497816727591,False
+384,zipf,single-baseline,5,component/control,all,"['dual-pinned', 'tbe-pinned']",1.3952481800690293,21.800752813578583,huge-overlap,0.1917659626276806,True
+384,zipf,single-core,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.7340293694287539,11.469208897324279,huge-overlap,0.3645092721427005,True
+384,zipf,single-core-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.6795530637726188,10.618016621447168,huge-overlap,0.39373514577129587,True
+384,zipf,single-core-optin,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.7341010311618448,11.470328611903824,huge-overlap,0.36447761831038933,True
+384,shift,single,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.66347935795784,10.36686496809125,huge-overlap,0.4067165582876072,True
+384,shift,dual,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.16015583649277687,2.5024349451996386,huge-overlap,1.6848852439357112,False
+384,shift,tbe,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.23974479753524064,3.746012461488135,huge-overlap,1.1376657449997207,False
+384,shift,huge-overlap,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.2698462774977088,4.2163480859017,huge-overlap,1.0,False
+384,shift,huge-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.2744296370074153,4.287963078240864,huge-overlap,0.9832982719949147,True
+384,shift,huge-common-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.2744302794337273,4.2879731161519885,huge-overlap,0.9832971944499039,True
+384,shift,dual-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09566378965973854,1.4947467134334147,huge-overlap,2.8207158857709875,False
+384,shift,tbe-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09953218419104815,1.5551903779851273,huge-overlap,2.7111203303478564,False
+384,shift,single-baseline,5,component/control,all,"['dual-pinned', 'tbe-pinned']",1.4269281286746263,22.295752010541037,huge-overlap,0.18915050977329825,True
+384,shift,single-core,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.7484884398058057,11.695131871965714,huge-overlap,0.3605185791838942,True
+384,shift,single-core-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.6933710793033242,10.833923114114441,huge-overlap,0.38917481934867754,True
+384,shift,single-core-optin,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.7471552899107337,11.674301404855214,huge-overlap,0.3611608172121921,True
+512,uniform,single,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.06660207100212574,1.0406573594082147,huge-overlap,1.1323751791388912,False
+512,uniform,dual,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.19174020662903785,2.9959407285787165,huge-overlap,0.39334288573585413,True
+512,uniform,tbe,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.23707828354090452,3.704348180326633,huge-overlap,0.31880549538594194,True
+512,uniform,huge-overlap,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.07541852314025163,1.1784144240664318,huge-overlap,1.0,False
+512,uniform,huge-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.08306087926030159,1.2978262384422123,huge-overlap,0.9079907073718287,True
+512,uniform,huge-common-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.08305586352944375,1.2977478676475585,huge-overlap,0.9080456708553293,True
+512,uniform,dual-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.12566461153328418,1.9635095552075652,huge-overlap,0.6001571230231492,True
+512,uniform,tbe-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.12155797686427831,1.8993433885043487,huge-overlap,0.6204326582353259,True
+512,uniform,single-baseline,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.17014137022197245,2.6584589097183198,huge-overlap,0.4432789904688315,True
+512,uniform,single-core,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.15185625571757555,2.372753995587118,huge-overlap,0.49672872513398414,True
+512,uniform,single-core-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09799950923770666,1.5312423318391666,huge-overlap,0.769580870258117,True
+512,uniform,single-core-optin,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.1521527074277401,2.377386053558439,huge-overlap,0.4956820712021721,True
+512,zipf,single,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.6618012974038721,10.3406452719355,huge-overlap,0.41419329785198283,True
+512,zipf,dual,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.15862510576844216,2.4785172776319087,huge-overlap,1.7280820135281902,False
+512,zipf,tbe,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.21061597913503646,3.290874673984945,huge-overlap,1.3151456995506874,False
+512,zipf,huge-overlap,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.27413920871913433,4.283425136236474,huge-overlap,1.0,False
+512,zipf,huge-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.27736416570842265,4.333815089194104,huge-overlap,0.9883597437258316,True
+512,zipf,huge-common-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.2771141029894352,4.329907859209925,huge-overlap,0.9892463594083223,True
+512,zipf,dual-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09349825121462345,1.4609101752284914,huge-overlap,2.9317035674499508,False
+512,zipf,tbe-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09989335965365172,1.560833744588308,huge-overlap,2.7440785249415662,False
+512,zipf,single-baseline,5,component/control,all,"['dual-pinned', 'tbe-pinned']",1.3916223596781492,21.74409936997108,huge-overlap,0.19698407333964812,True
+512,zipf,single-core,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.7436343530192971,11.619286765926518,huge-overlap,0.3686113299862755,True
+512,zipf,single-core-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.6887430179864168,10.761609656037763,huge-overlap,0.39798801484856905,True
+512,zipf,single-core-optin,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.743102433718741,11.610975526855327,huge-overlap,0.3688759809176518,True
+512,shift,single,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.6581550339236856,10.283672405057587,huge-overlap,0.4121592554266258,True
+512,shift,dual,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.1589846746996045,2.4841355421813205,huge-overlap,1.706269958388064,False
+512,shift,tbe,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.22820656951516866,3.5657276486745104,huge-overlap,1.1905953043222546,False
+512,shift,huge-overlap,5,primary complete service,all,"['dual-pinned', 'tbe-pinned']",0.2712754085659981,4.23867825884372,huge-overlap,1.0,False
+512,shift,huge-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.2754333132877946,4.3036455201217905,huge-overlap,0.9848908950453057,True
+512,shift,huge-common-serial,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.27521783448755743,4.3002786638680845,huge-overlap,0.9856677353368039,True
+512,shift,dual-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.09453409053385257,1.4770951645914465,huge-overlap,2.8694816492417905,False
+512,shift,tbe-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.10071967840194702,1.5737449750304222,huge-overlap,2.693326602259192,False
+512,shift,single-baseline,5,component/control,all,"['dual-pinned', 'tbe-pinned']",1.3769860198721289,21.515406560502015,huge-overlap,0.19701747377928738,True
+512,shift,single-core,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.740774791687727,11.574606120120734,huge-overlap,0.3661902190756052,True
+512,shift,single-core-pinned,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.6870786964893341,10.735604632645845,huge-overlap,0.3948089157866836,True
+512,shift,single-core-optin,5,component/control,all,"['dual-pinned', 'tbe-pinned']",0.7406196784228086,11.572182475356385,huge-overlap,0.36626690908881676,True

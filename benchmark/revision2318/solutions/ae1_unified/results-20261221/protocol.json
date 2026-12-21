@@ -1,0 +1,94 @@
+{
+  "at": "2026-12-16T10:17:20.045082+00:00",
+  "scope": "predeclared native service capacity model, not global parameter optimization",
+  "calibration_base_cache_rows": 1703936,
+  "models": {
+    "tbe": {
+      "observed_instrumented_data_peak": 355947123,
+      "audit_only_pool": 0,
+      "service_data_peak_model_at_base": 355947123,
+      "per_slot_slope_bound": 144,
+      "intercept": 110580339
+    },
+    "hkv": {
+      "observed_instrumented_data_peak": 386050877,
+      "audit_only_pool": 0,
+      "service_data_peak_model_at_base": 386050877,
+      "per_slot_slope_bound": 146,
+      "intercept": 137276221
+    },
+    "dual": {
+      "observed_instrumented_data_peak": 386050882,
+      "audit_only_pool": 33554432,
+      "service_data_peak_model_at_base": 352496450,
+      "per_slot_slope_bound": 146,
+      "intercept": 103721794
+    },
+    "hugectr": {
+      "observed_instrumented_data_peak": 326476163,
+      "audit_only_pool": 0,
+      "service_data_peak_model_at_base": 326476163,
+      "per_slot_slope_bound": 145,
+      "intercept": 79405443
+    }
+  },
+  "budgets": [
+    {
+      "working_budget_MiB": 384,
+      "working_budget_bytes": 402653184,
+      "cache_rows_per_table": {
+        "tbe": 68992,
+        "hkv": 61056,
+        "dual": 69888,
+        "hugectr": 76800
+      },
+      "common_prefill_steps": 19,
+      "host_peak_rss_budget_bytes": 8589934592,
+      "common_infrastructure_allowance_bytes": 1610612736,
+      "common_audit_allowance_bytes": 33554432,
+      "managed_backing_worst_case_bytes": 872415232,
+      "total_device_envelope_bytes": 2919235584
+    },
+    {
+      "working_budget_MiB": 512,
+      "working_budget_bytes": 536870912,
+      "cache_rows_per_table": {
+        "tbe": 104896,
+        "hkv": 96384,
+        "dual": 105216,
+        "hugectr": 112384
+      },
+      "common_prefill_steps": 28,
+      "host_peak_rss_budget_bytes": 8589934592,
+      "common_infrastructure_allowance_bytes": 1610612736,
+      "common_audit_allowance_bytes": 33554432,
+      "managed_backing_worst_case_bytes": 872415232,
+      "total_device_envelope_bytes": 3053453312
+    }
+  ],
+  "workload": [
+    "uniform",
+    "zipf",
+    "shift"
+  ],
+  "batch_per_table": 8192,
+  "vocabulary_per_table": 262144,
+  "measured_steps": 64,
+  "independent_pairs_per_workload_budget": 5,
+  "seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "model_slack_bytes": 33554432,
+  "accounting": [
+    "Device nonpool live plus device-static and usage-confirmed committed pool; pooled subrequests not added again",
+    "Dual service does not use the default pool in this trace; its pool follows MetadataAudit and CUB size verification; charge that to common audit allowance",
+    "Working cache/metadata/scratch budget and full sampled process device/host peaks are distinct reported quantities",
+    "Infrastructure and managed residency allowances are conservative common envelopes, not padding allocations or optimal-deployment claims",
+    "Main logical trace is identical across capacities; common per-budget prefill is based on largest capacity",
+    "Each run must pass working-charge and host-RSS checks; violating cells have no ranking; all failures retained"
+  ]
+}
