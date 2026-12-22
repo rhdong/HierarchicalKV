@@ -1,0 +1,151 @@
+--- a/include/merlin/group_lock.cuh
++++ b/include/merlin/group_lock.cuh
+@@ -18,0 +19,3 @@
++#include <condition_variable>
++#include <cstdint>
++#include <deque>
+@@ -84,0 +88 @@
++    admit_role(0);
+@@ -104,0 +109 @@
++    release_role();
+@@ -107,0 +113 @@
++    admit_role(1);
+@@ -127,0 +134 @@
++    release_role();
+@@ -130,0 +138 @@
++    admit_role(2);
+@@ -175,0 +184 @@
++    release_role();
+@@ -207,0 +217,50 @@
++
++  friend struct group_shared_mutex_cohort_test_access;
++  struct waiter { std::uint64_t ticket; bool granted = false; };
++  std::mutex admission_mutex_;
++  std::condition_variable admission_cv_;
++  std::deque<waiter*> pending_[3];
++  std::uint64_t next_ticket_ = 0;
++  int active_role_ = -1;
++  std::size_t active_count_ = 0;
++
++  // The oldest pending role wins; only that role's current queue snapshot is
++  // admitted. A waiting incompatible request closes the active cohort to new
++  // arrivals. Inserter cohorts always contain exactly one reservation.
++  void admit_role(int role) {
++    std::unique_lock<std::mutex> lk(admission_mutex_);
++    bool empty = pending_[0].empty() && pending_[1].empty() && pending_[2].empty();
++    if (!active_count_ || (role != 2 && active_role_ == role && empty)) {
++      assert(empty);
++      active_role_ = role;
++      ++active_count_;
++      return;
++    }
++    waiter request{next_ticket_++};
++    pending_[role].push_back(&request);
++    admission_cv_.wait(lk, [&] { return request.granted; });
++  }
++
++  // Host reservation ends after device unlock has been enqueued, exactly as
++  // before. The original device kernels still order asynchronous phase changes.
++  void release_role() {
++    std::lock_guard<std::mutex> lk(admission_mutex_);
++    assert(active_count_);
++    if (--active_count_) return;
++    int next = -1;
++    for (int role = 0; role != 3; ++role)
++      if (!pending_[role].empty() &&
++          (next == -1 || pending_[role].front()->ticket < pending_[next].front()->ticket))
++        next = role;
++    active_role_ = next;
++    if (next == -1) return;
++    auto& queue = pending_[next];
++    const auto count = next == 2 ? std::size_t(1) : queue.size();
++    active_count_ = count;
++    for (std::size_t i = 0; i != count; ++i) {
++      queue.front()->granted = true;
++      queue.pop_front();
++    }
++    admission_cv_.notify_all();
++  }
++
+--- /dev/null
++++ b/tests/cohort_tests.cu
+@@ -0,0 +1,79 @@
++#include <gtest/gtest.h>
++#include <atomic>
++#include <chrono>
++#include <thread>
++#include <vector>
++#include "merlin/group_lock.cuh"
++
++namespace nv { namespace merlin {
++// Read-only queue observation establishes deterministic pending preconditions.
++// It is not part of the production API or the assertion of lock exclusion.
++struct group_shared_mutex_cohort_test_access {
++  static std::size_t pending(group_shared_mutex& m,int role) {
++    std::lock_guard<std::mutex> lk(m.admission_mutex_);
++    return m.pending_[role].size();
++  }
++};
++}}
++using namespace nv::merlin;
++static void take(group_shared_mutex& m,int r) {
++  if(r==0)m.lock_read(); else if(r==1)m.lock_update(); else m.lock_update_read();
++}
++static void give(group_shared_mutex& m,int r,cudaStream_t s) {
++  if(r==0)m.unlock_read(s); else if(r==1)m.unlock_update(s); else m.unlock_update_read(s);
++}
++template<class F> static void wait_until(F f) {
++  const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(10);
++  while(!f()) {
++    if(std::chrono::steady_clock::now()>end) { std::fprintf(stderr,"cohort test setup/progress timeout\n"); std::abort(); }
++    std::this_thread::yield();
++  }
++}
++TEST(CohortAdmission, FiniteSnapshotAndOldestWaitingRole) {
++  group_shared_mutex m;
++  cudaStream_t s; CUDA_CHECK(cudaStreamCreateWithFlags(&s,cudaStreamNonBlocking));
++  m.lock_read();
++  std::atomic<int> up{0},reader{0},late{0}; std::atomic<bool> release{false};
++  auto updater=[&]{
++    cudaStream_t own; CUDA_CHECK(cudaStreamCreateWithFlags(&own,cudaStreamNonBlocking));
++    m.lock_update(); up.fetch_add(1);
++    wait_until([&]{return release.load();});
++    m.unlock_update(own); CUDA_CHECK(cudaStreamSynchronize(own)); CUDA_CHECK(cudaStreamDestroy(own));
++  };
++  std::thread u1(updater);
++  wait_until([&]{return group_shared_mutex_cohort_test_access::pending(m,1)==1;});
++  std::thread r([&]{m.lock_read(); EXPECT_EQ(up.load(),2); EXPECT_EQ(late.load(),0); reader=1; m.unlock_read(s);});
++  wait_until([&]{return group_shared_mutex_cohort_test_access::pending(m,0)==1;});
++  std::thread u2(updater);
++  wait_until([&]{return group_shared_mutex_cohort_test_access::pending(m,1)==2;});
++  m.unlock_read(s);
++  wait_until([&]{return up.load()==2;});
++  EXPECT_EQ(reader.load(),0);
++  std::thread u3([&]{m.lock_update(); EXPECT_EQ(reader.load(),1); late=1; m.unlock_update(s);});
++  wait_until([&]{return group_shared_mutex_cohort_test_access::pending(m,1)==1;});
++  release=true;
++  u1.join();u2.join();r.join();u3.join();
++  CUDA_CHECK(cudaStreamSynchronize(s)); CUDA_CHECK(cudaStreamDestroy(s));
++  EXPECT_EQ(reader.load(),1);EXPECT_EQ(late.load(),1);
++}
++TEST(CohortAdmission, AllRolesProgressAndHostExclusion) {
++  group_shared_mutex m; std::atomic<int> active[3]{}; std::atomic<int> done[3]{};
++  std::atomic<int> ready{0},errors{0}; std::atomic<bool> go{false};
++  std::vector<std::thread> workers;
++  for(int id=0;id<20;++id) workers.emplace_back([&,id]{
++    const int role=id<8?0:id<12?1:2;
++    cudaStream_t s; CUDA_CHECK(cudaStreamCreateWithFlags(&s,cudaStreamNonBlocking));
++    ++ready;wait_until([&]{return go.load();});
++    for(int k=0;k<40;++k){
++      take(m,role); int current=++active[role];
++      for(int r=0;r<3;++r)if(r!=role && active[r].load())++errors;
++      if(role==2 && current!=1)++errors;
++      std::this_thread::yield();
++      --active[role];give(m,role,s);CUDA_CHECK(cudaStreamSynchronize(s));++done[role];
++    }
++    CUDA_CHECK(cudaStreamDestroy(s));
++  });
++  wait_until([&]{return ready.load()==20;});go=true;
++  for(auto& w:workers)w.join();
++  EXPECT_EQ(errors.load(),0);EXPECT_EQ(done[0].load(),320);EXPECT_EQ(done[1].load(),160);EXPECT_EQ(done[2].load(),320);
++}

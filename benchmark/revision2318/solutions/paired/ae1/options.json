@@ -1,0 +1,8 @@
+{
+  "core_revision": "89ae69c1b0ea5de1e369113499f89f22c5f422fb",
+  "source_contract": "Reviewed ordinary find predicate and metadata initializer in include/merlin_hashtable.cuh; AE1 bucket counts12402/19578 are ineligible; C8 bypasses ordinary find. Requested flags are not activation evidence.",
+  "fields": {
+    "optimize_low_load_find": true,
+    "optimize_low_load_metadata": true
+  }
+}

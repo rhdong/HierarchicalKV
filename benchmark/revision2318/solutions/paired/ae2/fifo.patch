@@ -1,0 +1,192 @@
+--- a/include/merlin/group_lock.cuh
++++ b/include/merlin/group_lock.cuh
+@@ -19,0 +20 @@
++#include <cstdint>
+@@ -55,0 +57,3 @@
++ * Host reservations use FIFO tickets. A waiting incompatible role stops later
++ * arrivals from extending the active group; compatible reservations can overlap.
++ * Device completion order and bounded waiting time are not guaranteed.
+@@ -84,0 +89 @@
++    await_admission();
+@@ -90,0 +96 @@
++          advance_admission();
+@@ -107,0 +114 @@
++    await_admission();
+@@ -113,0 +121 @@
++          advance_admission();
+@@ -130,0 +139 @@
++    await_admission();
+@@ -159,0 +169 @@
++    advance_admission();
+@@ -207,0 +218,23 @@
++  friend struct group_shared_mutex_test_access;
++
++  // Keep the turn until the host role is reserved. Existing holders release
++  // without a ticket, so an incompatible head cannot block their release.
++  void await_admission() noexcept {
++#ifndef MERLIN_LEGACY_UNFAIR_ADMISSION
++    const auto ticket = next_ticket_.fetch_add(1, std::memory_order_relaxed);
++    while (serving_.load(std::memory_order_acquire) != ticket) {
++      std::this_thread::yield();
++    }
++#endif
++  }
++
++  // Passing the turn before device acquisition preserves compatible overlap.
++  void advance_admission() noexcept {
++#ifndef MERLIN_LEGACY_UNFAIR_ADMISSION
++    serving_.fetch_add(1, std::memory_order_release);
++#endif
++  }
++
++  // Keep the layout identical for the legacy benchmark build.
++  std::atomic<std::uint64_t> next_ticket_{0};
++  std::atomic<std::uint64_t> serving_{0};
+--- a/tests/group_lock_test.cc.cu
++++ b/tests/group_lock_test.cc.cu
+@@ -28,0 +29,12 @@
++namespace nv {
++namespace merlin {
++
++struct group_shared_mutex_test_access {
++  static std::uint64_t issued(const group_shared_mutex& mutex) {
++    return mutex.next_ticket_.load(std::memory_order_acquire);
++  }
++};
++
++}  // namespace merlin
++}  // namespace nv
++
+@@ -29,0 +42,10 @@
++
++template <typename Predicate>
++bool wait_for(Predicate predicate) {
++  const auto deadline = std::chrono::steady_clock::now() + 5s;
++  while (!predicate()) {
++    if (std::chrono::steady_clock::now() >= deadline) return false;
++    std::this_thread::yield();
++  }
++  return true;
++}
+@@ -65,0 +88,121 @@
++
++TEST(GroupSharedMutexTest, WaitingIncompatibleRolePrecedesLaterArrivals) {
++  for (const auto scenario : {"URU", "RUR", "UIU", "RIR"}) {
++    SCOPED_TRACE(scenario);
++    group_shared_mutex mutex;
++    int device;
++    CUDA_CHECK(cudaGetDevice(&device));
++    cudaStream_t streams[3];
++    for (auto& stream : streams) {
++      CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
++    }
++
++    phase_lock(mutex, scenario[0]);
++    const auto initial_tickets = group_shared_mutex_test_access::issued(mutex);
++    std::atomic<bool> first_started{false};
++    std::atomic<bool> later_acquired{false};
++    std::atomic<int> sequence{0};
++    int order[2]{-1, -1};
++    std::exception_ptr failures[2];
++    std::thread first([&] {
++      try {
++        CUDA_CHECK(cudaSetDevice(device));
++        first_started.store(true);
++        phase_lock(mutex, scenario[1]);
++        order[0] = sequence.fetch_add(1);
++        phase_unlock(mutex, scenario[1], streams[1]);
++      } catch (...) {
++        failures[0] = std::current_exception();
++        first_started.store(true);
++      }
++    });
++#ifdef MERLIN_LEGACY_UNFAIR_ADMISSION
++    const bool first_queued = wait_for([&] { return first_started.load(); });
++#else
++    const bool first_queued = wait_for([&] {
++      return group_shared_mutex_test_access::issued(mutex) > initial_tickets;
++    });
++#endif
++    EXPECT_TRUE(first_queued);
++    std::thread later([&] {
++      try {
++        CUDA_CHECK(cudaSetDevice(device));
++        phase_lock(mutex, scenario[2]);
++        order[1] = sequence.fetch_add(1);
++        later_acquired.store(true);
++        phase_unlock(mutex, scenario[2], streams[2]);
++      } catch (...) {
++        failures[1] = std::current_exception();
++        later_acquired.store(true);
++      }
++    });
++#ifdef MERLIN_LEGACY_UNFAIR_ADMISSION
++    // The old policy admits this compatible follower while the first role is
++    // still excluded by the original holder. Preserve the same order checks.
++    const bool follower_ready = wait_for([&] { return later_acquired.load(); });
++#else
++    const bool follower_ready = wait_for([&] {
++      return group_shared_mutex_test_access::issued(mutex) > initial_tickets + 1;
++    });
++#endif
++    EXPECT_TRUE(follower_ready);
++    phase_unlock(mutex, scenario[0], streams[0]);
++    first.join();
++    later.join();
++    for (auto stream : streams) {
++      CUDA_CHECK(cudaStreamSynchronize(stream));
++      CUDA_CHECK(cudaStreamDestroy(stream));
++    }
++    for (auto failure : failures) {
++      if (failure) std::rethrow_exception(failure);
++    }
++    EXPECT_EQ(order[0], 0);
++    EXPECT_EQ(order[1], 1);
++    EXPECT_EQ(mutex.read_count(), 0);
++    EXPECT_EQ(mutex.update_count(), 0);
++  }
++}
++
++TEST(GroupSharedMutexTest, CompatibleRolesOverlapBeforeRelease) {
++  for (const auto role : {'R', 'U'}) {
++    SCOPED_TRACE(role);
++    group_shared_mutex mutex;
++    int device;
++    CUDA_CHECK(cudaGetDevice(&device));
++    cudaStream_t holder_stream, follower_stream;
++    CUDA_CHECK(cudaStreamCreateWithFlags(&holder_stream, cudaStreamNonBlocking));
++    CUDA_CHECK(cudaStreamCreateWithFlags(&follower_stream,
++                                         cudaStreamNonBlocking));
++    phase_lock(mutex, role);
++    std::atomic<bool> acquired{false};
++    std::atomic<bool> release{false};
++    std::exception_ptr failure;
++    std::thread follower([&] {
++      try {
++        CUDA_CHECK(cudaSetDevice(device));
++        phase_lock(mutex, role);
++        acquired.store(true);
++        while (!release.load()) std::this_thread::yield();
++        phase_unlock(mutex, role, follower_stream);
++      } catch (...) {
++        failure = std::current_exception();
++      }
++    });
++    const bool overlapped = wait_for([&] { return acquired.load(); });
++    EXPECT_TRUE(overlapped);
++    if (overlapped) {
++      EXPECT_EQ(mutex.read_count(), role == 'R' ? 2 : 0);
++      EXPECT_EQ(mutex.update_count(), role == 'U' ? 2 : 0);
++    }
++    phase_unlock(mutex, role, holder_stream);
++    release.store(true);
++    follower.join();
++    CUDA_CHECK(cudaStreamSynchronize(holder_stream));
++    CUDA_CHECK(cudaStreamSynchronize(follower_stream));
++    CUDA_CHECK(cudaStreamDestroy(holder_stream));
++    CUDA_CHECK(cudaStreamDestroy(follower_stream));
++    if (failure) std::rethrow_exception(failure);
++    EXPECT_EQ(mutex.read_count(), 0);
++    EXPECT_EQ(mutex.update_count(), 0);
++  }
++}

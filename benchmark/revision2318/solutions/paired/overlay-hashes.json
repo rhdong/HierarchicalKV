@@ -1,0 +1,60 @@
+{
+  "ae1/coalesce.patch": {
+    "coalesced_constant.cu": [
+      null,
+      "50db38cfe06b891962337d812e1fdb06109c4dcb663449b5229940ca4776a2e5"
+    ],
+    "compare_coalesced.py": [
+      "cfd86b1c9b5c6b61b62557b82ae4fdd2ee04527ab0c72adafb7a50bf08e1605a",
+      "6c335a9d77314d56fb55f8d86adabdbaa3235a9a200084465709fde726257c9b"
+    ],
+    "tests/protection_test.cpp": [
+      null,
+      "cc071652302fe39c567f99616a8a04afe51c3fca218023dc4af628d615b33c8d"
+    ]
+  },
+  "ae2/cohort.patch": {
+    "include/merlin/group_lock.cuh": [
+      "c12d77929dc2124a2c8dd724f2fde4f16d6ec59fc16389421e7d6dea6e89a1fa",
+      "ba0ccb920919dabe26c832a0d4f584ab42ca071f28dcee372a68018c667c9b84"
+    ],
+    "tests/cohort_tests.cu": [
+      null,
+      "841f96858e486e61d00f5771cd528470a8b5182b32f2cad87246b001aace7d3c"
+    ]
+  },
+  "ae2/diag-cohort.patch": {
+    "include/merlin/group_lock.cuh": [
+      "ba0ccb920919dabe26c832a0d4f584ab42ca071f28dcee372a68018c667c9b84",
+      "d0caa7c92306364cd0b03ecb7d26b156e5d13e1a0c9099f1c95d6b6a788a6861"
+    ]
+  },
+  "ae2/diag-fifo.patch": {
+    "include/merlin/group_lock.cuh": [
+      "7a8f6fb57ef73cbaf169884c305b48cc35edddb356f5332dd4c35ad395627371",
+      "bd1737027d39a573022092fdc0f80d8892e16e5859eb6d45f3b09c14bf9eeead"
+    ]
+  },
+  "ae2/diag-legacy.patch": {
+    "include/merlin/group_lock.cuh": [
+      "c12d77929dc2124a2c8dd724f2fde4f16d6ec59fc16389421e7d6dea6e89a1fa",
+      "c28897fe7fb2b28e4254791f690a80be301424c13c9e8a4e9ce2f2614bcc2647"
+    ]
+  },
+  "ae2/diagnostic.patch": {
+    "exp3e_diagnostic.cu": [
+      "908882a3f5a6df22d15995d1cc16ec2e99dd798c833b39530fa563399f21ff59",
+      "56c7eb68ee3b202cb716fcd9b2889c8315e9498e62802fb773dbb68a815835be"
+    ]
+  },
+  "ae2/fifo.patch": {
+    "include/merlin/group_lock.cuh": [
+      "c12d77929dc2124a2c8dd724f2fde4f16d6ec59fc16389421e7d6dea6e89a1fa",
+      "7a8f6fb57ef73cbaf169884c305b48cc35edddb356f5332dd4c35ad395627371"
+    ],
+    "tests/group_lock_test.cc.cu": [
+      "a35d22ea19828af93db1fa8fce43484dc4c4de46d5d46bceb4816d58070dfa84",
+      "b29da2d5328e6b2bccba843247082e15376638744994ac58c2e587e82ff4d1c2"
+    ]
+  }
+}

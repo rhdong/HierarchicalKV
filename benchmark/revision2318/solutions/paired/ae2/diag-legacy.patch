@@ -1,0 +1,27 @@
+--- a/include/merlin/group_lock.cuh
++++ b/include/merlin/group_lock.cuh
+@@ -18,0 +19 @@
++#include <chrono>
+@@ -56,0 +58,2 @@
++inline thread_local double lock_diag[4]{};
++inline double diag_us() { return std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+@@ -84,0 +88 @@
++    lock_diag[0]=diag_us(); lock_diag[1]=lock_diag[0];
+@@ -90,0 +95 @@
++          lock_diag[2]=diag_us();
+@@ -94,0 +100 @@
++          lock_diag[3]=diag_us();
+@@ -107,0 +114 @@
++    lock_diag[0]=diag_us(); lock_diag[1]=lock_diag[0];
+@@ -113,0 +121 @@
++          lock_diag[2]=diag_us();
+@@ -117,0 +126 @@
++          lock_diag[3]=diag_us();
+@@ -130,0 +140 @@
++    lock_diag[0]=diag_us(); lock_diag[1]=lock_diag[0];
+@@ -161 +171,2 @@
+-      cudaStream_t stream = get_lock_stream();
++      lock_diag[2]=diag_us();
++          cudaStream_t stream = get_lock_stream();
+@@ -164,0 +176 @@
++          lock_diag[3]=diag_us();

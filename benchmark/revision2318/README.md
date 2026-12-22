@@ -1,5 +1,9 @@
 # HKV cache experiments
 
+[Paired service and admission experiments](solutions/paired/README.md) cover
+fixed batch coalescing, admission policies and the audited low-load lookup.
+The isolated overlays use their own pinned source revisions.
+
 The revision branch keeps the original paper branch history. Its older library
 headers differ from the version used for the first comparison. The build script
 extracts only the pinned library headers and benchmark utility from
