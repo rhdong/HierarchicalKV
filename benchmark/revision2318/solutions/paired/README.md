@@ -79,6 +79,9 @@ A partial run cannot qualify a complete matrix. Inspect the per-command logs,
 
 ## Mixed admission
 
+See the [packed-probe comparison](ae2/packed.md) for a separate five-arm run
+that isolates the probe change and compares matched and original RW policies.
+
 ```bash
 python3 -B "$P/prepare.py" --out "$SCRATCH/admission" admission \
   --core-repo "$PWD" --gtest-source "$GTEST"

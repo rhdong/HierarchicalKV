@@ -1,0 +1,228 @@
+--- a/include/merlin/core_kernels/upsert.cuh
++++ b/include/merlin/core_kernels/upsert.cuh
+@@ -239 +239 @@
+-          uint32_t GROUP_SIZE = 16, int Strategy = -1>
++          uint32_t GROUP_SIZE = 16, int Strategy = -1, bool Packed = false>
+@@ -305,29 +305,31 @@
+-    for (int i = 0; i < 4; i++) {
+-      VecD_Comp probe_digests = digests_arr[i];
+-      uint32_t possible_pos = 0;
+-      bool result = false;
+-      // Perform a vectorized comparison by byte,
+-      // and if they are equal, set the corresponding byte in the result to
+-      // 0xff.
+-      int cmp_result = __vcmpeq4(probe_digests, target_digests);
+-      cmp_result &= 0x01010101;
+-      do {
+-        if (cmp_result == 0) break;
+-        // CUDA uses little endian,
+-        // and the lowest byte in register stores in the lowest address.
+-        uint32_t index = (__ffs(cmp_result) - 1) >> 3;
+-        cmp_result &= (cmp_result - 1);
+-        possible_pos = pos_cur + i * 4 + index;
+-        auto current_key = BUCKET::keys(bucket_keys_ptr, possible_pos);
+-        K expected_key = key;
+-        // Modifications to the bucket will not before this instruction.
+-        result = current_key->compare_exchange_strong(
+-            expected_key, static_cast<K>(LOCKED_KEY),
+-            cuda::std::memory_order_acquire, cuda::std::memory_order_relaxed);
+-      } while (!result);
+-      if (result) {
+-        occupy_result = OccupyResult::DUPLICATE;
+-        key_pos = possible_pos;
+-        ScoreFunctor::update_with_digest(bucket_keys_ptr, key_pos, scores,
+-                                         kv_idx, score, bucket_capacity,
+-                                         get_digest<K>(key), false);
++    if constexpr (Packed) {
++      // One register keeps the existing order: per word, first candidate
++      // digests and then free slots. A candidate still needs a full-key CAS.
++      uint32_t mask = 0;
++#pragma unroll
++      for (int i = 0; i < 4; ++i) {
++        const uint32_t hit = __vcmpeq4(digests_arr[i], target_digests);
++        const uint32_t vacant = __vcmpeq4(digests_arr[i], empty_digests<K>());
++        const uint32_t matches = ((hit & 0x01010101u) * 0x01020408u) >> 24;
++        const uint32_t unused = ((vacant & 0x01010101u) * 0x01020408u) >> 24;
++        mask |= matches << (8 * i);
++        if (bucket_size != bucket_capacity) mask |= unused << (8 * i + 4);
++      }
++      while (mask) {
++        const uint32_t bit = __ffs(mask) - 1;
++        mask &= mask - 1;
++        const uint32_t pos = pos_cur + ((bit >> 3) << 2) + (bit & 3);
++        const bool vacant = (bit & 4) != 0;
++        if (vacant && offset == 0 && pos < key_pos) continue;
++        K expected = vacant ? static_cast<K>(EMPTY_KEY) : key;
++        if (!BUCKET::keys(bucket_keys_ptr, pos)->compare_exchange_strong(
++                expected, static_cast<K>(LOCKED_KEY),
++                cuda::std::memory_order_acquire,
++                cuda::std::memory_order_relaxed)) continue;
++        occupy_result = vacant ? OccupyResult::OCCUPIED_EMPTY
++                               : OccupyResult::DUPLICATE;
++        key_pos = pos;
++        ScoreFunctor::update_with_digest(bucket_keys_ptr, pos, scores, kv_idx,
++                                         score, bucket_capacity,
++                                         get_digest<K>(key), vacant);
++        if (vacant) atomicAdd(bucket_size_ptr, 1);
+@@ -335,26 +337,59 @@
+-      } else if (bucket_size == bucket_capacity) {
+-        continue;
+-      }
+-      VecD_Comp empty_digests_ = empty_digests<K>();
+-      cmp_result = __vcmpeq4(probe_digests, empty_digests_);
+-      cmp_result &= 0x01010101;
+-      do {
+-        if (cmp_result == 0) break;
+-        uint32_t index = (__ffs(cmp_result) - 1) >> 3;
+-        cmp_result &= (cmp_result - 1);
+-        possible_pos = pos_cur + i * 4 + index;
+-        if (offset == 0 && possible_pos < key_pos) continue;
+-        auto current_key = BUCKET::keys(bucket_keys_ptr, possible_pos);
+-        K expected_key = static_cast<K>(EMPTY_KEY);
+-        result = current_key->compare_exchange_strong(
+-            expected_key, static_cast<K>(LOCKED_KEY),
+-            cuda::std::memory_order_acquire, cuda::std::memory_order_relaxed);
+-      } while (!result);
+-      if (result) {
+-        occupy_result = OccupyResult::OCCUPIED_EMPTY;
+-        key_pos = possible_pos;
+-        ScoreFunctor::update_with_digest(bucket_keys_ptr, key_pos, scores,
+-                                         kv_idx, score, bucket_capacity,
+-                                         get_digest<K>(key), true);
+-        atomicAdd(bucket_size_ptr, 1);
+-        break;
++      }
++    } else {
++      for (int i = 0; i < 4; i++) {
++        VecD_Comp probe_digests = digests_arr[i];
++        uint32_t possible_pos = 0;
++        bool result = false;
++        // Perform a vectorized comparison by byte,
++        // and if they are equal, set the corresponding byte in the result to
++        // 0xff.
++        int cmp_result = __vcmpeq4(probe_digests, target_digests);
++        cmp_result &= 0x01010101;
++        do {
++          if (cmp_result == 0) break;
++          // CUDA uses little endian,
++          // and the lowest byte in register stores in the lowest address.
++          uint32_t index = (__ffs(cmp_result) - 1) >> 3;
++          cmp_result &= (cmp_result - 1);
++          possible_pos = pos_cur + i * 4 + index;
++          auto current_key = BUCKET::keys(bucket_keys_ptr, possible_pos);
++          K expected_key = key;
++          // Modifications to the bucket will not before this instruction.
++          result = current_key->compare_exchange_strong(
++              expected_key, static_cast<K>(LOCKED_KEY),
++              cuda::std::memory_order_acquire, cuda::std::memory_order_relaxed);
++        } while (!result);
++        if (result) {
++          occupy_result = OccupyResult::DUPLICATE;
++          key_pos = possible_pos;
++          ScoreFunctor::update_with_digest(bucket_keys_ptr, key_pos, scores,
++                                           kv_idx, score, bucket_capacity,
++                                           get_digest<K>(key), false);
++          break;
++        } else if (bucket_size == bucket_capacity) {
++          continue;
++        }
++        VecD_Comp empty_digests_ = empty_digests<K>();
++        cmp_result = __vcmpeq4(probe_digests, empty_digests_);
++        cmp_result &= 0x01010101;
++        do {
++          if (cmp_result == 0) break;
++          uint32_t index = (__ffs(cmp_result) - 1) >> 3;
++          cmp_result &= (cmp_result - 1);
++          possible_pos = pos_cur + i * 4 + index;
++          if (offset == 0 && possible_pos < key_pos) continue;
++          auto current_key = BUCKET::keys(bucket_keys_ptr, possible_pos);
++          K expected_key = static_cast<K>(EMPTY_KEY);
++          result = current_key->compare_exchange_strong(
++              expected_key, static_cast<K>(LOCKED_KEY),
++              cuda::std::memory_order_acquire, cuda::std::memory_order_relaxed);
++        } while (!result);
++        if (result) {
++          occupy_result = OccupyResult::OCCUPIED_EMPTY;
++          key_pos = possible_pos;
++          ScoreFunctor::update_with_digest(bucket_keys_ptr, key_pos, scores,
++                                           kv_idx, score, bucket_capacity,
++                                           get_digest<K>(key), true);
++          atomicAdd(bucket_size_ptr, 1);
++          break;
++        }
+@@ -1101,0 +1137,17 @@
++    // Each lane transfers one 16-byte word. For 64-byte rows a four-lane
++    // tile fills a row, preserving both pipeline stages and key publication.
++    if constexpr (sizeof(VecV) == 16 && Strategy == 0 &&
++                  std::is_same<K, uint64_t>::value &&
++                  std::is_same<S, uint64_t>::value &&
++                  std::is_same<V, float>::value) {
++      if (value_size == 64 && params.bucket_capacity == 128) {
++        constexpr uint32_t lanes = 4;
++        tlp_v2_upsert_kernel_with_io<K, V, S, VecV, BLOCK_SIZE, lanes, Strategy, true>
++            <<<(params.n + BLOCK_SIZE - 1) / BLOCK_SIZE, BLOCK_SIZE, 0, stream>>>(
++                params.buckets, params.buckets_size, params.buckets_num,
++                params.bucket_capacity, params.dim, params.keys,
++                reinterpret_cast<const VecV*>(params.values), params.scores,
++                params.n, params.global_epoch, params.outcomes);
++        return;
++      }
++    }
+--- /dev/null
++++ b/tests/packed_edges.cu
+@@ -0,0 +1,55 @@
++#include "merlin_hashtable.cuh"
++#include <vector>
++#include <cstdio>
++#include <cassert>
++#include <algorithm>
++#include <cstdlib>
++#include <random>
++#include <cstdint>
++using K=uint64_t;using S=uint64_t;using V=float;
++using T=nv::merlin::HashTable<K,V,S,nv::merlin::EvictStrategy::kLru,nv::merlin::Sm80>;
++int main(int argc,char** argv) {
++  assert(argc==2); unsigned seed=std::stoul(argv[1]);
++  constexpr size_t cap=8192, dim=16;
++  cudaStream_t stream; CUDA_CHECK(cudaStreamCreate(&stream));
++  nv::merlin::HashTableOptions o;
++  o.init_capacity=o.max_capacity=cap; o.max_bucket_size=128; o.dim=dim;
++  o.max_hbm_for_vectors=cap*dim*sizeof(V); o.api_lock=true;
++  T table; table.init(o); assert(table.capacity()==cap);
++  std::vector<K> keys(1600);
++  std::vector<V> values(keys.size()*dim),h(values.size());
++  for(size_t i=0;i<keys.size();++i)keys[i]=801+seed*10000+i;
++  std::mt19937 rng(seed);
++  std::shuffle(keys.begin(),keys.end(),rng);
++  K *k;V *v,*w;bool *f;
++  CUDA_CHECK(cudaMalloc(&k,keys.size()*sizeof(K)));CUDA_CHECK(cudaMalloc(&v,values.size()*sizeof(V)));
++  CUDA_CHECK(cudaMalloc(&w,values.size()*sizeof(V)));CUDA_CHECK(cudaMalloc(&f,keys.size()*sizeof(bool)));
++  std::vector<unsigned char> mask(keys.size());
++  int calls=0;
++  auto exercise=[&](size_t n, bool expect_all){
++    ++calls;
++    for(size_t i=0;i<n*dim;++i)values[i]=float(calls*30000+i);
++    CUDA_CHECK(cudaMemcpy(k,keys.data(),n*sizeof(K),cudaMemcpyHostToDevice));
++    CUDA_CHECK(cudaMemcpy(v,values.data(),n*dim*sizeof(V),cudaMemcpyHostToDevice));
++    table.insert_or_assign(n,k,v,nullptr,stream,true);
++    CUDA_CHECK(cudaStreamSynchronize(stream));
++    table.find(n,k,w,f,nullptr,stream);
++    CUDA_CHECK(cudaStreamSynchronize(stream));
++    CUDA_CHECK(cudaMemcpy(h.data(),w,n*dim*sizeof(V),cudaMemcpyDeviceToHost));
++    CUDA_CHECK(cudaMemcpy(mask.data(),f,n*sizeof(bool),cudaMemcpyDeviceToHost));
++    int hits=0;
++    for(size_t i=0;i<n;i++){
++     if(!mask[i])continue;
++     ++hits;for(size_t j=0;j<dim;j++)assert(h[i*dim+j]==values[i*dim+j]);
++    }
++    if(expect_all)assert(hits==n);else {assert(hits==128);assert(table.size(stream)==128);}
++  };
++  for(int n:{1,3,4,5,7,8,9,31,32,33,64,127,128,129,255,256,257,513,1023,1024,1025}){exercise(n,true);exercise(n,true);}
++  table.clear(stream);CUDA_CHECK(cudaStreamSynchronize(stream));
++  size_t next=0;for(K x=1;next<144;++x)if(((nv::merlin::Murmur3HashHost(x)%cap)/128)==0)keys[next++]=x;
++  exercise(128,true);
++  for(int pass=0;pass<6;pass++){std::shuffle(keys.begin(),keys.begin()+144,rng);exercise(144,false);}
++  CUDA_CHECK(cudaFree(k));CUDA_CHECK(cudaFree(v));CUDA_CHECK(cudaFree(w));CUDA_CHECK(cudaFree(f));
++  CUDA_CHECK(cudaStreamDestroy(stream));
++  printf("EDGE PASS calls=%d seed=%u\n",calls,seed);
++}

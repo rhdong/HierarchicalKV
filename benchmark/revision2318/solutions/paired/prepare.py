@@ -178,12 +178,34 @@ def admission(args, out, flags, run):
         binaries.append(name)
 
     build("rw", base, "-DUSE_RW_LOCK", timing)
-    for mode in ("legacy", "fifo", "cohort"):
+    modes = ("legacy", "cohort") if args.packed else ("legacy", "fifo", "cohort")
+    for mode in modes:
         tree = out / (mode + "-src")
         if tree != base:
             shutil.copytree(base, tree)
             apply(tree, "ae2/" + mode + ".patch")
         build(mode, tree, timing)
+        if args.packed:
+            if mode == "cohort":
+                packed = out / "pack16-src"
+                shutil.copytree(tree, packed)
+                apply(packed, "ae2/packed.patch")
+                build(
+                    "pack16-test",
+                    packed,
+                    inc,
+                    packed / "tests/group_lock_test.cc.cu",
+                    packed / "tests/cohort_tests.cu",
+                    *objects,
+                )
+                for arm in ("pack16", "pack16rw"):
+                    define = ["-DUSE_RW_LOCK"] if arm == "pack16rw" else []
+                    build(arm, packed, *define, timing)
+                    build(arm + "-api", packed, *define, api)
+                    build(
+                        arm + "-edge", packed, *define, packed / "tests/packed_edges.cu"
+                    )
+            continue
         if mode != "legacy":
             tests = [tree / "tests/group_lock_test.cc.cu"]
             if mode == "cohort":
@@ -214,6 +236,9 @@ def main():
     mixed = sub.add_parser("admission")
     mixed.add_argument("--gtest-source", required=True, type=Path)
     mixed.add_argument("--core-repo", type=Path, required=True)
+    mixed.add_argument(
+        "--packed", action="store_true", help="build the packed-probe matrix"
+    )
     mixed.set_defaults(build=admission)
     args = parser.parse_args()
     out = args.out.resolve()

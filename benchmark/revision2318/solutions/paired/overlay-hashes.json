@@ -56,5 +56,15 @@
       "a35d22ea19828af93db1fa8fce43484dc4c4de46d5d46bceb4816d58070dfa84",
       "b29da2d5328e6b2bccba843247082e15376638744994ac58c2e587e82ff4d1c2"
     ]
+  },
+  "ae2/packed.patch": {
+    "include/merlin/core_kernels/upsert.cuh": [
+      "ef2bf506d49426bfddb019959f6c30045f9b3512d71418e66e727120c88f282f",
+      "d3ebb3edcdd0003cba9a3191a7f19af9cb7921b2178b2f4cf43420c474967b8a"
+    ],
+    "tests/packed_edges.cu": [
+      null,
+      "3a36afff7a899ef81a84fc1a15f12d6daf1195e92a58cab6c4fe5f75f68998ea"
+    ]
   }
 }
