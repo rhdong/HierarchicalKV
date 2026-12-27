@@ -19,6 +19,8 @@ The main regression is repeated-key upsert under uniform sampling. All nine such
 
 [Per-cell ratios](ratios.csv) and [timed windows](windows.csv) include all seeds and all slower settings. CUDA 13.0, driver 580.196.07, one exclusive H100 NVL. All ten processes passed the table size, returned value, mask and score checks. This matrix exercises repeated hits and previously unseen singletons. It excludes duplicate misses competing for the same victim. That case has separate unit tests.
 
+See the [separate bucket-ordered gather trial](SORTED.md) for repeated keys with identical values.
+
 ## Replay
 
 Compile the same file against two clean sets of headers. Use the same CUDA 13
