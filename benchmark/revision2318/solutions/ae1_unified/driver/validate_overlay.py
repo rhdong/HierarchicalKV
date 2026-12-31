@@ -79,7 +79,12 @@ def main():
         if status:
             raise RuntimeError(f"{name} failed ({status}); see {out / (name + '.stderr')}")
 
-    libraries = dict(HKV_PIPELINE_LIBRARY=str(build / "libhkv2318_overlay.so"),
+    # The single service module under test: the C8 overlay, or in library mode
+    # the bridge to the unmodified core. The nine fused regressions call the
+    # injected overlay methods and exist only in overlay mode.
+    single_module = "libhkv2318_" + identity.get("single_tag", "overlay") + ".so"
+    fused = identity.get("single_mode", "overlay") == "overlay"
+    libraries = dict(HKV_PIPELINE_LIBRARY=str(build / single_module),
         HUGECTR_PIPELINE_LIBRARY=str(build / "libhugectr2318_overlap.so"),
         HKV_CONSTANT_MODE="1")
     if a.mode in ("validate", "all"):
@@ -88,6 +93,8 @@ def main():
                        "--gtest_also_run_disabled_tests=0"]
         for seed in manifest["workload"]["seeds"]:
             run(f"pipeline-{seed}", [str(build / "pipeline_test"), str(seed)], libraries)
+            if not fused:
+                continue
             run(f"fused-{seed}", [str(build / "fused_regression")] + gtest_flags,
                 {"HKV_TEST_SEED": str(seed)})
             fused_output = (out / f"fused-{seed}.stdout").read_text()
@@ -113,15 +120,18 @@ def main():
             for tool in ["memcheck", "synccheck"]:
                 run(tool + "-pipeline", [sanitizer, "--tool", tool,
                     "--error-exitcode", "99", str(build / "pipeline_test"), "42"], libraries)
-                run(tool + "-fused", [sanitizer, "--tool", tool,
-                    "--error-exitcode", "99", str(build / "fused_regression")] + gtest_flags,
-                    {"HKV_TEST_SEED": "42"})
+                if fused:
+                    run(tool + "-fused", [sanitizer, "--tool", tool,
+                        "--error-exitcode", "99", str(build / "fused_regression")] + gtest_flags,
+                        {"HKV_TEST_SEED": "42"})
         (out / "validation.json").write_text(json.dumps(dict(
             independent_input_seeds=manifest["workload"]["seeds"],
             independent_N=5, pass_all=True, sanitizers=a.sanitizers,
             constructor_unwind_cpu_scenarios=22,
             reserve_cpu_scenarios=16, audit_cpu_scenarios=12,
             upstream_full_suite_included=False,
+            single_module=single_module,
+            fused_regressions="nine run" if fused else "not applicable: library mode has no injected overlay",
             scope="retained nine fused regressions and actual-library pipeline oracle"),
             indent=2) + "\n")
 

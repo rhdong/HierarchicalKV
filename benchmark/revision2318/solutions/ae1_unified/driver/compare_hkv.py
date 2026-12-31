@@ -20,7 +20,7 @@ import time
 
 import sys
 
-from domain import (check_scope, DUAL_POOL_SOURCE_REVIEW, DUAL_POOL_STAGES,
+from domain import (check_scope, DUAL_POOL_SOURCE_REVIEWS, DUAL_POOL_STAGES,
                     validate_dual_pool_snapshot, validate_dual_pool_proof)
 sys.path.insert(0, str(pathlib.Path(os.environ["AE1_REVISION_ROOT"]).resolve()))
 
@@ -183,6 +183,16 @@ def main():
         lib.epoch_overlap_delete.argtypes=[ptr];lib.epoch_overlap_delete.restype=None
         lib.epoch_readthrough_return.argtypes=[ptr,size,ptr,ptr,ptr,ptr,ptr,ptr];lib.epoch_readthrough_return.restype=ctypes.c_int
         lib.epoch_readthrough_constant_return.argtypes=[ptr,size,ptr,ptr,ptr,ptr,ptr,ctypes.c_uint64,ptr];lib.epoch_readthrough_constant_return.restype=ctypes.c_int
+    diagnostic_phases = os.environ.get("AE1_DIAG_PHASES") is not None
+    if diagnostic_phases:
+        # Separately labeled instrumented pass: CUDA events inside the bridge.
+        # Read back only after the timed region; never a measured sample.
+        assert args.return_mode == "constant" and os.environ["AE1_EVALUATION_PHASE"] == "diagnostic"
+        lib.epoch_diag_last_phases.argtypes = [ctypes.POINTER(ctypes.c_double), size]
+        lib.epoch_diag_last_phases.restype = ctypes.c_int
+        lib.epoch_diag_phase_names.argtypes = []
+        lib.epoch_diag_phase_names.restype = ctypes.c_char_p
+        diag_names = lib.epoch_diag_phase_names().decode().split(",")
     create = lib.epoch_overlap_create if args.return_mode!="serial" else lib.epoch_create
     if args.dual:
         lib.epoch_create_dual.argtypes = [size]
@@ -216,9 +226,10 @@ def main():
     standalone_memory = dict(pool_before=pool_state(), cuda_before=memory_info()) if args.standalone else None
     dual_pool_proof = None
     if args.dual:
+        dual_core_revision = json.loads(pathlib.Path(os.environ["AE1_BUILD_JSON"]).read_text())["core_revision"]
         dual_pool_proof = dict(schema=1, process_id=os.getpid(), arm=os.environ["HKV_TAG"],
-            core_revision=json.loads(pathlib.Path(os.environ["AE1_BUILD_JSON"]).read_text())["core_revision"],
-            source_review=DUAL_POOL_SOURCE_REVIEW, torch_allocator_backend=allocator_backend,
+            core_revision=dual_core_revision,
+            source_review=DUAL_POOL_SOURCE_REVIEWS[dual_core_revision], torch_allocator_backend=allocator_backend,
             logical_cuda_device=logical_cuda_device, first_service_step=0, capture_order=[], snapshots={})
 
     def note_dual_pool(stage, state):
@@ -334,6 +345,11 @@ def main():
             if args.dual and step == 0:
                 note_dual_pool("after_first_service_before_audit", pool_state())
             print(f"phase=service_end step={step}", file=sys.stderr, flush=True)
+            diag_phase_ms = None
+            if diagnostic_phases:
+                diag_values = (ctypes.c_double * len(diag_names))()
+                assert lib.epoch_diag_last_phases(diag_values, len(diag_names)) == 0, lib.hkv_error()
+                diag_phase_ms = dict(zip(diag_names, list(diag_values)))
             expected = cpu_keys[:, None] * dim + torch.arange(dim)[None, :]
             assert torch.equal(result.view(torch.int32), expected.float().view(torch.int32)), "bitwise complete output mismatch"
             if cpu_output is not None:
@@ -425,6 +441,7 @@ def main():
                               occupancy=occupancy, service_s=service_s,
                               backing_reset_s=reset_s, correct=True,
                               resident_set_evictions_lower_bound=int(evicted) if args.array_audit else None,
+                              diagnostic_phase_ms=diag_phase_ms,
                               unique_pre_call_misses=unique_missing_rows if args.array_audit else None,
                               backing_gather_payload_bytes=(unique_missing_rows if args.dedup else misses) * dim * 4 if args.array_audit and args.arm == "hkv" else None,
                               physical_backing_transfer_bytes=None))
@@ -530,6 +547,7 @@ def main():
     output["bitwise_full_return_pass"]=True
     output["bitwise_negative_control_pass"]=True
     output["optimization_tag"]=os.environ.get("HKV_TAG")
+    output["diagnostic_instrumented"]=diagnostic_phases
     output["gpu_uuid"]=str(torch.cuda.get_device_properties(0).uuid)
     print(json.dumps(output), flush=True)
 

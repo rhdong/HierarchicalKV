@@ -58,11 +58,28 @@ def verify_build(build, revision_root, candidate):
     return identity
 
 
+def order_for(arms, seed, index, policy, reverse=False):
+    """Arm execution order for one seed; every arm still runs once per cell.
+    reverse=True runs each seed's order backwards (independent second run)."""
+    if policy == "alternate":  # original: reverse on odd seeds
+        order = arms if seed % 2 == 0 else tuple(reversed(arms))
+    else:  # rotate: shift by seed index, reverse on odd index
+        k = index % len(arms)
+        rotated = tuple(arms[k:]) + tuple(arms[:k])
+        order = rotated if index % 2 == 0 else tuple(reversed(rotated))
+    return tuple(reversed(order)) if reverse else tuple(order)
+
+
+def single_module(identity):
+    # overlay: injected C8 headers (frozen bridge); library: unmodified core.
+    return "libhkv2318_" + identity.get("single_tag", "overlay") + ".so"
+
+
 def command_for(arm, workload, seed, budget, identity, build, python):
     huge = arm.startswith("huge-")
     dual, tbe = arm in ("dual", "dual-pinned"), arm in ("tbe", "tbe-pinned")
     backend = "hugectr" if huge else "dual" if dual else "tbe" if tbe else "hkv"
-    tag = ("baseline" if arm == "single-baseline" else "overlay" if arm == "single"
+    tag = ("baseline" if arm == "single-baseline" else identity.get("single_tag", "overlay") if arm == "single"
            else "core_optin" if arm == "single-core-optin" else "core")
     env = dict(HKV_LIBRARY=str(build / ("libhkv2318_" + tag + ".so")), HKV_TAG=arm)
     cmd = [python, str(HERE / ("compare_hugectr.py" if huge else "compare_hkv.py"))]
@@ -88,7 +105,9 @@ def command_for(arm, workload, seed, budget, identity, build, python):
     return cmd, env, backend
 
 
-def check_record(row, arm, workload, seed, identity, budget, pid):
+def check_record(row, arm, workload, seed, identity, budget, pid, module=None):
+    if bool(row.get("diagnostic_instrumented")) != (module is not None):
+        raise ValueError("instrumented diagnostic records never enter qualification or measurement")
     if row["process_id"] != pid or row["seed"] != seed or row["workload"] != workload:
         raise ValueError("actual process/input identity mismatch")
     if row["candidate_core_revision"] != identity["core_revision"]:
@@ -117,9 +136,10 @@ def check_record(row, arm, workload, seed, identity, budget, pid):
     backend = "hugectr" if huge else "dual" if dual else "tbe" if tbe else "hkv"
     if row["cache_rows"] != 26 * budget["cache_rows_per_table"][backend]:
         raise ValueError("native usable capacity differs from the frozen backend budget")
-    module = ("libhugectr2318_" + ("serial" if arm == "huge-serial" else "overlap") + ".so"
-              if huge else "libhkv2318_" + ("baseline" if arm == "single-baseline" else
-                      "overlay" if arm == "single" else "core_optin" if arm == "single-core-optin" else "core") + ".so")
+    module = module or ("libhugectr2318_" + ("serial" if arm == "huge-serial" else "overlap") + ".so"
+              if huge else single_module(identity) if arm == "single" else "libhkv2318_" + (
+                      "baseline" if arm == "single-baseline" else
+                      "core_optin" if arm == "single-core-optin" else "core") + ".so")
     if row["bridge_sha256"] != identity["artifacts_sha256"][module] or row["bridge_sha256"] not in row["loaded_objects"].values():
         raise ValueError("actual loaded native module does not match the built control")
     source = "compare_hugectr.py" if huge else "compare_hkv.py"
@@ -168,7 +188,7 @@ def check_record(row, arm, workload, seed, identity, budget, pid):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("plan", "qualify", "measure"))
+    p.add_argument("action", choices=("plan", "qualify", "measure", "diagnose"))
     p.add_argument("--build", type=Path, required=True)
     p.add_argument("--combined-core-sha", required=True)
     p.add_argument("--revision-root", type=Path, required=True)
@@ -177,6 +197,17 @@ def main():
     p.add_argument("--controls", choices=("none", "huge", "strong", "all"), default="strong")
     p.add_argument("--python", default=sys.executable)
     p.add_argument("--timeout", type=int, default=900)
+    p.add_argument("--arm-order", help="comma-separated base order; a permutation of the selected arms")
+    p.add_argument("--order-policy", choices=("alternate", "rotate"), default="alternate",
+                   help="alternate: base order on even seeds, reversed on odd seeds (original); "
+                        "rotate: rotate the base order by seed index, reversed on odd index")
+    p.add_argument("--reverse-order", action="store_true",
+                   help="run every per-seed order backwards (for a second, order-reversed run)")
+    p.add_argument("--seeds", help="comma-separated subset of the protocol seeds; the first is the "
+                   "qualification seed whose replay is reused once (default: all protocol seeds)")
+    p.add_argument("--diag-workloads", default="zipf,uniform",
+                   help="diagnose: workloads of the instrumented single-arm pass")
+    p.add_argument("--diag-seeds", default="42", help="diagnose: seeds of the instrumented pass")
     a = p.parse_args()
     if not __debug__ or os.environ.get("PYTHONOPTIMIZE") or a.timeout <= 0:
         p.error("assertions must remain enabled; positive child timeout required")
@@ -190,16 +221,32 @@ def main():
         arms += COMPONENTS
     if a.controls == "all" and identity.get("candidate_option_requests"):
         arms += ("single-core-optin",)
+    if a.arm_order:
+        order = tuple(a.arm_order.split(","))
+        if sorted(order) != sorted(arms):
+            p.error("--arm-order must be a permutation of the selected arms: " + ",".join(arms))
+        arms = order
+    seeds_all = protocol["seeds"]
+    if a.seeds:
+        chosen = [int(x) for x in a.seeds.split(",")]
+        if len(set(chosen)) != len(chosen) or not set(chosen) <= set(seeds_all):
+            p.error("--seeds must be distinct protocol seeds")
+        seeds_all = chosen
+    if a.action == "measure" and len(seeds_all) < 2:
+        p.error("measurement needs at least two independent seeds")
     cells = [(b, w, arm) for b in protocol["budgets"] for w in protocol["workload"] for arm in arms]
     scope = [[b["working_budget_MiB"], w, arm] for b, w, arm in cells]
     if a.action == "plan":
         print(json.dumps(dict(core=identity["core_revision"], primary_processes=120,
+            single_mode=identity.get("single_mode", "overlay"), single_module=single_module(identity),
+            seeds=seeds_all, order_policy=a.order_policy, order_reversed=a.reverse_order,
+            orders={s: order_for(arms, s, i, a.order_policy, a.reverse_order) for i, s in enumerate(seeds_all)},
             selected_independent_measurement_samples=len(cells) * 5,
             new_service_processes_after_qualification=len(cells) * 4,
             arms=arms, qualified=False), indent=2))
         return
     qualification = None
-    if a.action == "measure":
+    if a.action in ("measure", "diagnose"):
         if a.qualification is None:
             p.error("fresh candidate qualification is required before N=5")
         qdir = a.qualification.resolve()
@@ -208,8 +255,12 @@ def main():
             raise ValueError("qualification is absent or belongs to another candidate/build")
         if not all(cell in qualification["covered_cells"] for cell in scope):
             raise ValueError("qualification did not cover the selected input/backend domain")
-        if qualification["input_seeds"] != [protocol["seeds"][0]]:
-            raise ValueError("the retained first paired seed must be the frozen seed42")
+        if a.action == "measure" and (qualification.get("arms", list(arms)) != list(arms)
+                or qualification.get("order_policy", "alternate") != a.order_policy
+                or qualification.get("order_reversed", False) != a.reverse_order):
+            raise ValueError("measure with the qualification's arm order and order policy")
+        if qualification["input_seeds"] != [seeds_all[0]]:
+            raise ValueError("the retained first paired seed must be the qualification seed")
         for name, expected in qualification["evidence_sha256"].items():
             if sha(qdir / name) != expected:
                 raise ValueError("qualification evidence changed: " + name)
@@ -221,8 +272,10 @@ def main():
     write(out / "protocol.json", protocol)
     base_env = {k: v for k, v in os.environ.items() if k not in
                 ("GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX", "GTEST_SHARD_STATUS_FILE")}
+    base_env.pop("AE1_DIAG_PHASES", None)
     base_env.update(PYTHONDONTWRITEBYTECODE="1", AE1_REVISION_ROOT=str(revision_root),
-        AE1_EVALUATION_PHASE="qualification" if a.action == "qualify" else "measurement",
+        AE1_EVALUATION_PHASE={"qualify": "qualification", "measure": "measurement",
+                              "diagnose": "diagnostic"}[a.action],
         AE1_BUILD_JSON=str(build / "build.json"))
     if qualification:
         base_env["AE1_QUALIFICATION_JSON"] = str(qdir / "qualification.json")
@@ -265,8 +318,49 @@ def main():
             "--python", a.python, "--timeout", str(a.timeout)])
         if not load(out / "overlay-validation/validation.json")["pass_all"]:
             raise ValueError("original overlay qualification did not pass")
+    if a.action == "diagnose":
+        # Separately labeled instrumented pass of the complete single service.
+        # Same qualification, gates and budget check; never a measured sample.
+        module = identity.get("diagnostic_module")
+        if not module:
+            raise ValueError("build without the diagnostic module (build.py --diagnostic)")
+        workloads = a.diag_workloads.split(",")
+        diag_seeds = [int(x) for x in a.diag_seeds.split(",")]
+        if not set(workloads) <= set(protocol["workload"]) or not set(diag_seeds) <= set(protocol["seeds"]):
+            p.error("diagnostic workloads/seeds must lie in the protocol domain")
+        report, uuids = [], set()
+        for seed in diag_seeds:
+            for budget in protocol["budgets"]:
+                d = budget["working_budget_MiB"]
+                for workload in workloads:
+                    name = f"diag-single-{workload}-b{d}-{seed}"
+                    command, env, backend = command_for("single", workload, seed, budget, identity, build, a.python)
+                    env.update(HKV_LIBRARY=str(build / module), AE1_DIAG_PHASES="1")
+                    pid = run(name, command, env)
+                    row = load(out / (name + ".stdout"))
+                    uuids.add(check_record(row, "single", workload, seed, identity, budget, pid, module=module))
+                    run(name + "-budget", [a.python, str(HERE / "check_budget.py"),
+                        str(out / (name + ".stdout")), str(d), backend])
+                    measured = [s for s in row["stats"] if not s["prefill"]]
+                    if any(not isinstance(s.get("diagnostic_phase_ms"), dict) for s in measured):
+                        raise ValueError("every measured diagnostic batch needs its phase record")
+                    names = list(measured[0]["diagnostic_phase_ms"])
+                    report.append(dict(budget_MiB=d, workload=workload, seed=seed, process_id=pid,
+                        diagnostic_only=True, instrumented_service_s=row["service_s"],
+                        instrumented_mean_batch_ms=row["service_s"] * 1000 / len(measured),
+                        median_ms={k: statistics.median(s["diagnostic_phase_ms"][k] for s in measured) for k in names},
+                        mean_ms={k: statistics.mean(s["diagnostic_phase_ms"][k] for s in measured) for k in names},
+                        mean_service_ms=statistics.mean(s["service_s"] * 1000 for s in measured)))
+        if len(uuids) != 1 or (qualification and qualification["gpu_uuid"] != next(iter(uuids))):
+            raise ValueError("diagnose on the freshly qualified physical GPU")
+        verify_build(build, revision_root, a.combined_core_sha)
+        write(out / "diagnostic.json", dict(diagnostic_only=True, not_a_measured_sample=True,
+            core_revision=identity["core_revision"], single_mode=identity.get("single_mode", "overlay"),
+            module=module, gpu_uuid=next(iter(uuids)), processes=report))
+        print(f"diagnose completed; instrumented records at {out}; diagnostic only")
+        return
     rows, uuids, pids = {}, set(), set()
-    seeds = [protocol["seeds"][0]] if a.action == "qualify" else protocol["seeds"]
+    seeds = [seeds_all[0]] if a.action == "qualify" else seeds_all
     replay_seeds = seeds if a.action == "qualify" else seeds[1:]
     if qualification:
         # The first full, uninstrumented replay already ran exactly these
@@ -298,7 +392,7 @@ def main():
         for budget in protocol["budgets"]:
             d = budget["working_budget_MiB"]
             for workload in protocol["workload"]:
-                order = arms if seed % 2 == 0 else tuple(reversed(arms))
+                order = order_for(arms, seed, seeds.index(seed), a.order_policy, a.reverse_order)
                 paired = []
                 for arm in order:
                     name = f"{arm}-{workload}-b{d}-{seed}"
@@ -333,20 +427,25 @@ def main():
         evidence = {str(f.relative_to(out)): sha(f) for f in out.rglob("*") if f.is_file()}
         write(out / "qualification.json", dict(pass_all=True, core_revision=identity["core_revision"],
             build_json_sha256=sha(build / "build.json"), covered_cells=scope, input_seeds=seeds,
-            gpu_uuid=gpu, evidence_sha256=evidence, scope="fresh domain replay plus preserved overlay/sanitizer gates; no N=5 ranking"))
+            gpu_uuid=gpu, evidence_sha256=evidence, arms=list(arms), order_policy=a.order_policy, order_reversed=a.reverse_order,
+            single_mode=identity.get("single_mode", "overlay"), single_module=single_module(identity),
+            scope="fresh domain replay plus preserved overlay/sanitizer gates; no N=5 ranking"))
     else:
         summary = []
         for budget in protocol["budgets"]:
             d = budget["working_budget_MiB"]
             for workload in protocol["workload"]:
-                if len({rows[d, workload, s, "single"]["main_trace_sha256"] for s in seeds}) != 5:
-                    raise ValueError("five distinct actual measured input traces required")
+                if len({rows[d, workload, s, "single"]["main_trace_sha256"] for s in seeds}) != len(seeds):
+                    raise ValueError("one distinct actual measured input trace per seed required")
                 huge_arms = [arm for arm in arms if arm.startswith("huge-")]
                 fastest = min(huge_arms, key=lambda arm: statistics.mean(rows[d, workload, s, arm]["service_s"] for s in seeds))
                 for arm in arms:
                     times = [rows[d, workload, s, arm]["service_s"] for s in seeds]
                     ratio = math.exp(statistics.mean(math.log(rows[d, workload, s, fastest]["service_s"] / rows[d, workload, s, arm]["service_s"]) for s in seeds))
-                    summary.append(dict(budget_MiB=d, workload=workload, arm=arm, independent_N=5,
+                    per_seed = [rows[d, workload, s, fastest]["service_s"] / rows[d, workload, s, arm]["service_s"] for s in seeds]
+                    summary.append(dict(budget_MiB=d, workload=workload, arm=arm, independent_N=len(seeds),
+                        seeds=seeds, arm_orders={s: list(order_for(arms, s, i, a.order_policy, a.reverse_order)) for i, s in enumerate(seeds)},
+                        per_seed_ratio_vs_fastest_hugectr=per_seed, single_mode=identity.get("single_mode", "overlay"),
                         classification="primary complete service" if arm in PRIMARY else "component/control",
                         selected_control_set=a.controls,
                         matched_native_output_controls=[name for name in MATCHED_NATIVE if name in arms],

@@ -72,7 +72,21 @@ def main():
     p.add_argument("--arch", default="sm_90")
     p.add_argument("--timeout", type=int, default=1800, help="per-build-child timeout seconds")
     p.add_argument("--prepare-only", action="store_true")
+    p.add_argument("--single-mode", choices=("overlay", "library"), default="overlay",
+                   help="overlay: inject the C8 fused methods into the core headers (frozen "
+                        "overlap_constant.cu bridge); library: call public methods of the unmodified core")
+    p.add_argument("--library-read-method", default="readthrough_and_assign_scores_constant",
+                   help="library mode: HashTable method with the C8 readthrough signature "
+                        "(n, keys, backing, values, founds, constant_score, prepared_scores, stream, unique_key)")
+    p.add_argument("--library-upsert-method", default="insert_or_assign",
+                   help="library mode: HashTable method (n, keys, values, scores, stream, unique_key)")
+    p.add_argument("--diagnostic", action="store_true",
+                   help="also build libhkv2318_diag.so (CUDA-event phase timing of the single service; "
+                        "diagnostic pass only, never a measured arm)")
     a = p.parse_args()
+    for name in (a.library_read_method, a.library_upsert_method):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            p.error("library method names must be C++ identifiers")
     if a.timeout <= 0:
         p.error("positive build timeout required")
     manifest = json.loads((HERE / "manifest.json").read_text())
@@ -128,18 +142,29 @@ def main():
         (config / "candidate_options_manifest.h").write_text(
             "#define AE1_CANDIDATE_OPTIONS_JSON " + json.dumps(json.dumps(option_requests, sort_keys=True)) + "\n")
         (out / "candidate-options.json").write_text(json.dumps(request, indent=2) + "\n")
-    shutil.copytree(out / "core", out / "overlay")
     before = {str(f.relative_to(out / "core")): digest(f)
               for f in (out / "core/include").rglob("*") if f.is_file()}
-    changed = inject(out / "overlay")
+    library_methods = None
+    if a.single_mode == "overlay":
+        shutil.copytree(out / "core", out / "overlay")
+        changed = inject(out / "overlay")
+    else:
+        # Fail before compiling if the unmodified core lacks a requested method.
+        header = (out / "core/include/merlin_hashtable.cuh").read_text()
+        for name in (a.library_read_method, a.library_upsert_method):
+            if not re.search(r"\b" + re.escape(name) + r"\s*\(", header):
+                p.error("library method absent from the core header: " + name)
+        library_methods = dict(read=a.library_read_method, upsert=a.library_upsert_method)
+        changed = []
     # A private vendor snapshot makes later source-tree edits immaterial.
     for name in manifest["huge_source_sha256"]:
         dst = out / "vendor" / name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(huge / name, dst)
     check_files(out / "vendor", manifest["huge_source_sha256"])
-    after = {str(f.relative_to(out / "overlay")): digest(f)
-             for f in (out / "overlay/include").rglob("*") if f.is_file()}
+    single_tree = "overlay" if a.single_mode == "overlay" else "core"
+    after = {str(f.relative_to(out / single_tree)): digest(f)
+             for f in (out / single_tree / "include").rglob("*") if f.is_file()}
     if sorted(k for k in before if before[k] != after[k]) != sorted(changed):
         raise ValueError("overlay changed unexpected core files")
     identity = dict(schema=1, baseline_revision=baseline, core_revision=reviewed,
@@ -148,6 +173,10 @@ def main():
                     generated_configuration_sha256={str(f.relative_to(out)): digest(f)
                         for f in out.rglob("candidate_option*") if f.is_file()},
                     reviewed_default_pin=None, revision_root=str(revision_root),
+                    single_mode=a.single_mode,
+                    single_tag="overlay" if a.single_mode == "overlay" else "library",
+                    single_tree=single_tree, library_methods=library_methods,
+                    diagnostic_module="libhkv2318_diag.so" if a.diagnostic else None,
                     evaluation_scope="fresh qualification required for full AE1 input domain",
                     core_headers_sha256=before, overlay_headers_sha256=after,
                     vendor_sha256=manifest["huge_source_sha256"],
@@ -196,15 +225,26 @@ def main():
         raise RuntimeError("nvcc unavailable; supply --nvcc")
     flags = [nvcc, "-std=c++17", "-O3", "-lineinfo", "-arch=" + a.arch,
              "-Xcompiler=-pthread"]
+    library_defines = ([] if library_methods is None else
+        ["-DAE1_LIBRARY_MODE", "-DAE1_READ_METHOD=" + library_methods["read"],
+         "-DAE1_UPSERT_METHOD=" + library_methods["upsert"]])
     modules = [("baseline", "epoch_bridge.cu"),
-                        ("core", "epoch_bridge.cu"),
-                        ("overlay", "overlap_constant.cu")]
+                        ("core", "epoch_bridge.cu")]
+    if a.single_mode == "overlay":
+        modules.append(("overlay", "overlap_constant.cu"))
+    else:
+        modules.append(("library", "single_service.cu"))
     if option_requests:
         modules.append(("core_optin", "epoch_bridge.cu"))
+    if a.diagnostic:
+        modules.append(("diag", "single_service.cu"))
     for tag, source in modules:
         options = (["-DAE1_CANDIDATE_OPTIONS", "-I" + str(out / "candidate-options")]
                    if tag == "core_optin" else [])
-        tree = "core" if tag == "core_optin" else tag
+        if tag in ("library", "diag"):
+            options = library_defines + (["-DAE1_DIAGNOSTIC_PHASES"] if tag == "diag" else [])
+        tree = ("core" if tag in ("core_optin", "library") else
+                single_tree if tag == "diag" else tag)
         run(tag, flags + options + ["-I" + str(out / tree / "include"),
                          "-Xcompiler=-fPIC", "--shared", str(HERE / source),
                          "-o", str(out / ("libhkv2318_" + tag + ".so"))])
@@ -225,9 +265,11 @@ def main():
     identity["gtest_source_sha256"] = {
         str(f.relative_to(gtest)): digest(f) for f in gtest.rglob("*")
         if f.is_file() and f.suffix in (".h", ".cc")}
-    run("fused_regression", flags + ["-I" + str(out / "overlay/include"),
-        "-I" + str(gtest / "include"), str(HERE / "tests/full-boundary-regression.cu"),
-        str(out / "gtest-all.o"), str(out / "gtest_main.o"), "-o", str(out / "fused_regression")])
+    if a.single_mode == "overlay":
+        # The nine preserved regressions call the injected overlay methods.
+        run("fused_regression", flags + ["-I" + str(out / "overlay/include"),
+            "-I" + str(gtest / "include"), str(HERE / "tests/full-boundary-regression.cu"),
+            str(out / "gtest-all.o"), str(out / "gtest_main.o"), "-o", str(out / "fused_regression")])
     identity["artifacts_sha256"] = {f.name: digest(f) for f in out.iterdir()
         if f.is_file() and (f.suffix == ".so" or f.name in ("pipeline_test", "fused_regression"))}
     identity["artifacts_sha256"]["resource_unwind/resource_unwind"] = digest(

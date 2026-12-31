@@ -9,11 +9,21 @@ import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DUAL_POOL_SOURCE_REVIEW = {
-    "core_revision": "89ae69c1b0ea5de1e369113499f89f22c5f422fb",
-    "reference": "unified-validation/dual-pool-accounting-final.md",
-    "sha256": "687372dc61466c5d48beefdf770b1e831000c7ba7c3c705e26f0cd7f1101bc86",
-    "observer": "epoch_metadata_host -> table.size -> get_workspace -> alloc_async",
+# One exact source review per core revision; the dual allowance is refused for
+# any core without one. Review files live next to this driver (ae1_unified/).
+DUAL_POOL_SOURCE_REVIEWS = {
+    "89ae69c1b0ea5de1e369113499f89f22c5f422fb": {
+        "core_revision": "89ae69c1b0ea5de1e369113499f89f22c5f422fb",
+        "reference": "unified-validation/dual-pool-accounting-final.md",
+        "sha256": "687372dc61466c5d48beefdf770b1e831000c7ba7c3c705e26f0cd7f1101bc86",
+        "observer": "epoch_metadata_host -> table.size -> get_workspace -> alloc_async",
+    },
+    "9f0ffc8f8d0e08cde5bc9cd5f58a5989ead645ec": {
+        "core_revision": "9f0ffc8f8d0e08cde5bc9cd5f58a5989ead645ec",
+        "reference": "ae1_unified/dual-pool-accounting-9f0ffc8f.md",
+        "sha256": "ec50e98753a39e5f2111029a49026e25ffe3fcff96bac9171286d73fe8ab43a1",
+        "observer": "epoch_metadata_host -> table.size -> get_workspace -> alloc_async",
+    },
 }
 DUAL_POOL_STAGES = ("setup", "after_first_service_before_audit", "after_first_audit")
 
@@ -34,9 +44,10 @@ def validate_dual_pool_snapshot(stage, state):
 def validate_dual_pool_proof(proof, core_revision):
     if not isinstance(proof, dict) or proof.get("schema") != 1:
         raise ValueError("actual three-phase dual pool proof required")
-    if core_revision != DUAL_POOL_SOURCE_REVIEW["core_revision"]:
+    review = DUAL_POOL_SOURCE_REVIEWS.get(core_revision)
+    if review is None or review["core_revision"] != core_revision:
         raise ValueError("dual pool source review must be refreshed for this core revision")
-    if proof.get("core_revision") != core_revision or proof.get("source_review") != DUAL_POOL_SOURCE_REVIEW:
+    if proof.get("core_revision") != core_revision or proof.get("source_review") != review:
         raise ValueError("dual pool proof/source review identity mismatch")
     if proof.get("torch_allocator_backend") != "native" or proof.get("logical_cuda_device") != 0:
         raise ValueError("dual attribution requires actual native Torch allocator on logical device0")
@@ -53,7 +64,10 @@ def validate_dual_pool_proof(proof, core_revision):
 
 def check_scope(args, huge=False):
     phase = os.environ.get("AE1_EVALUATION_PHASE")
-    if phase not in ("qualification", "measurement"):
+    # "diagnostic" is the separately labeled instrumented single-arm pass; it
+    # needs the same fresh qualification receipt as measurement and never
+    # contributes a measured sample.
+    if phase not in ("qualification", "measurement", "diagnostic"):
         raise ValueError("use run.py qualify, then run.py measure; this domain is unqualified by default")
     build_path = Path(os.environ["AE1_BUILD_JSON"])
     build = json.loads(build_path.read_text())
@@ -72,12 +86,18 @@ def check_scope(args, huge=False):
                 and b["common_prefill_steps"] == args.prefill_steps]
     if len(eligible) != 1:
         raise ValueError("cache rows/prefill must match one frozen backend budget")
-    if phase == "measurement":
+    if phase in ("measurement", "diagnostic"):
         receipt = json.loads(Path(os.environ["AE1_QUALIFICATION_JSON"]).read_text())
         cell = [eligible[0]["working_budget_MiB"], args.workload, os.environ["HKV_TAG"]]
         if (not receipt.get("pass_all") or cell not in receipt["covered_cells"]
                 or receipt["build_json_sha256"] != hashlib.sha256(build_path.read_bytes()).hexdigest()):
             raise ValueError("this exact candidate/backend/input domain needs fresh qualification")
+    diagnostic = os.environ.get("AE1_DIAG_PHASES") is not None
+    if diagnostic != (phase == "diagnostic"):
+        raise ValueError("instrumented phase timing runs only in the separately labeled diagnostic phase")
+    if phase == "diagnostic" and (huge or args.arm != "hkv" or args.dual or args.return_mode != "constant"
+                                  or os.environ["HKV_TAG"] != "single"):
+        raise ValueError("the diagnostic pass instruments only the complete single service")
     if huge:
         if args.return_mode == "overlap" and args.output_memory != "pinned":
             raise ValueError("native overlap requires pinned full output")
@@ -97,7 +117,7 @@ def check_scope(args, huge=False):
             raise ValueError("TBE primary allocates original output; only tbe-pinned reuses pinned output")
     elif args.dual:
         # MEMORY_MODE only accepts unique upsert keys and refreshes after find.
-        if build["core_revision"] != DUAL_POOL_SOURCE_REVIEW["core_revision"]:
+        if build["core_revision"] not in DUAL_POOL_SOURCE_REVIEWS:
             raise ValueError("dual pool allowance needs a source review for this explicit final core")
         matched = os.environ["HKV_TAG"] == "dual-pinned"
         if not args.dedup or args.return_mode != "serial":

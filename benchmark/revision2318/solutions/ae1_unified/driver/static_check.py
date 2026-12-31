@@ -169,41 +169,42 @@ def main():
     assert phases["after_first_audit"] in list(ast.walk(immediately_after_observer))
     # Pure byte-counter/source-contract truth table only, not an observed pool.
     domain_tree = tree(HERE / "domain.py")
-    keep = {"DUAL_POOL_SOURCE_REVIEW", "DUAL_POOL_STAGES"}
+    keep = {"DUAL_POOL_SOURCE_REVIEWS", "DUAL_POOL_STAGES"}
     definitions = [node for node in domain_tree.body if
         (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in keep for t in node.targets))
         or (isinstance(node, ast.FunctionDef) and node.name in
             ("validate_dual_pool_snapshot", "validate_dual_pool_proof"))]
     proof_namespace = {}
     exec(compile(ast.Module(body=definitions, type_ignores=[]), "pure-pool-proof-validator", "exec"), proof_namespace)
-    contract = proof_namespace["DUAL_POOL_SOURCE_REVIEW"]
-    review = HERE.parent / "dual-pool-accounting-final.md"
-    if review.is_file():
-        assert sha(review) == contract["sha256"], "source review changed; refresh the exact contract"
-    good = dict(schema=1, process_id=123, arm="dual", core_revision=contract["core_revision"],
-        source_review=contract, torch_allocator_backend="native", logical_cuda_device=0,
-        first_service_step=0, capture_order=list(proof_namespace["DUAL_POOL_STAGES"]),
-        snapshots=dict(setup=dict(reserved=0, used=0, high=0),
-            after_first_service_before_audit=dict(reserved=0, used=0, high=0),
-            after_first_audit=dict(reserved=32 * 2**20, used=4096, high=32 * 2**20)),
-        first_observer_growth_bytes=32 * 2**20)
-    proof_namespace["validate_dual_pool_proof"](good, contract["core_revision"])
     rejected = 0
-    for mode in range(8):
-        bad = json.loads(json.dumps(good))
-        if mode == 0: bad["snapshots"]["setup"]["high"] = 1
-        elif mode == 1: bad["snapshots"]["after_first_service_before_audit"].update(reserved=1, high=1)
-        elif mode == 2: bad["snapshots"]["after_first_audit"].update(reserved=0, used=0, high=0)
-        elif mode == 3: bad["snapshots"]["after_first_audit"].update(reserved=64 * 2**20, high=64 * 2**20)
-        elif mode == 4: bad["torch_allocator_backend"] = "cudaMallocAsync"
-        elif mode == 5: del bad["snapshots"]["setup"]
-        elif mode == 6: bad["core_revision"] = "b" * 40
-        else: bad["capture_order"].reverse()
-        try:
-            proof_namespace["validate_dual_pool_proof"](bad, contract["core_revision"])
-        except ValueError:
-            rejected += 1
-    assert rejected == 8, "invalid or unproven pool attribution was admitted"
+    reviews = proof_namespace["DUAL_POOL_SOURCE_REVIEWS"]
+    for revision, contract in reviews.items():
+        assert contract["core_revision"] == revision
+        review = HERE.parent / Path(contract["reference"]).name
+        assert review.is_file() and sha(review) == contract["sha256"], "source review changed; refresh the exact contract"
+        good = dict(schema=1, process_id=123, arm="dual", core_revision=contract["core_revision"],
+            source_review=contract, torch_allocator_backend="native", logical_cuda_device=0,
+            first_service_step=0, capture_order=list(proof_namespace["DUAL_POOL_STAGES"]),
+            snapshots=dict(setup=dict(reserved=0, used=0, high=0),
+                after_first_service_before_audit=dict(reserved=0, used=0, high=0),
+                after_first_audit=dict(reserved=32 * 2**20, used=4096, high=32 * 2**20)),
+            first_observer_growth_bytes=32 * 2**20)
+        proof_namespace["validate_dual_pool_proof"](good, contract["core_revision"])
+        for mode in range(8):
+            bad = json.loads(json.dumps(good))
+            if mode == 0: bad["snapshots"]["setup"]["high"] = 1
+            elif mode == 1: bad["snapshots"]["after_first_service_before_audit"].update(reserved=1, high=1)
+            elif mode == 2: bad["snapshots"]["after_first_audit"].update(reserved=0, used=0, high=0)
+            elif mode == 3: bad["snapshots"]["after_first_audit"].update(reserved=64 * 2**20, high=64 * 2**20)
+            elif mode == 4: bad["torch_allocator_backend"] = "cudaMallocAsync"
+            elif mode == 5: del bad["snapshots"]["setup"]
+            elif mode == 6: bad["core_revision"] = "b" * 40
+            else: bad["capture_order"].reverse()
+            try:
+                proof_namespace["validate_dual_pool_proof"](bad, contract["core_revision"])
+            except ValueError:
+                rejected += 1
+    assert rejected == 8 * len(reviews), "invalid or unproven pool attribution was admitted"
     # Evaluate only the pure command constructor's AST, never the runner or a
     # Torch driver. This catches broken backend plumbing without GPU execution.
     function = next(n for n in tree(HERE / "run.py").body

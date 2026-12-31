@@ -49,3 +49,37 @@ The combined-revision N=5 service results, retained losses and validation limits
 are in [results-20261221](results-20261221/README.md) and
 [VALIDATION.md](VALIDATION.md). Uniform complete-service gains include adapter
 changes; they must not be attributed to the generic core alone.
+
+## One-command H100 pipeline
+
+`pipeline/pipeline.py` runs the whole replay for one explicit core commit:
+CPU `static_check.py`, local `build.py` (CUDA 13.0, sm_90), a hash-manifested
+package, one exclusive H100 NVL through a runner script (`h100-run.sh` from
+the revision task; it owns allocation, leases, streaming and cleanup), then
+`pipeline/analyze.py` on the harvested evidence. On the node,
+`pipeline/node_run.sh` installs the pinned venv in the lease-scoped root and
+runs `run.py qualify`, `run.py measure` and, if requested, `run.py diagnose`.
+
+```bash
+python3 pipeline/pipeline.py --core <commit> --single-mode overlay \
+  --controls huge --order-policy rotate --seeds 42,43,44,45,46 \
+  --diag-workloads zipf,uniform --diag-seeds 42 \
+  --hugectr-source <HugeCTR root> --gtest-source <googletest/googletest> \
+  --runner <h100-run.sh> --work <new dir> --task <name> --minutes 110
+```
+
+- `--single-mode overlay` injects the C8 fused methods (unchanged frozen
+  bridge `overlap_constant.cu`). `--single-mode library` builds
+  `driver/single_service.cu` against the unmodified core and calls
+  `--library-read-method` (C8 readthrough signature) and
+  `--library-upsert-method`; the nine overlay regressions do not apply there,
+  the pipeline oracle, sanitizers and every per-process gate still do.
+- `--arm-order` sets the base order; `--order-policy rotate` rotates it by seed
+  index and reverses it on odd indices (`alternate` is the original policy).
+  The qualification records both; measurement must match them.
+- `run.py diagnose` is a separately labeled instrumented pass
+  (`libhkv2318_diag.so`, CUDA events between read, D2H and upsert). It needs
+  the same qualification receipt and gates and never enters N.
+- The dual allowance needs an exact source review per core revision
+  (`driver/domain.py`, `DUAL_POOL_SOURCE_REVIEWS`); 9f0ffc8f is covered by
+  `dual-pool-accounting-9f0ffc8f.md`.
