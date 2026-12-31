@@ -1,7 +1,9 @@
 // Parameterized complete single service (raw requests, constant batch score,
 // pinned full D2H overlapped with the all-request upsert). Three builds:
 //   AE1_LIBRARY_MODE        call public library methods of an unmodified core
-//                           (method names via AE1_READ_METHOD/AE1_UPSERT_METHOD);
+//                           (method names via AE1_READ_METHOD/AE1_UPSERT_METHOD;
+//                           AE1_READ_FORM_MISS_HANDLER passes the backing rows
+//                           as a miss functor instead of a pointer argument);
 //   AE1_DIAGNOSTIC_PHASES   same calls plus CUDA events between phases, for the
 //                           separately labeled diagnostic pass only;
 //   neither                 not built; overlay mode measures the frozen
@@ -68,6 +70,25 @@ int epoch_readthrough_return(void*, size_t, K*, const V*, V*, bool*, const S*,
 #define AE1_STRINGIFY_(x) #x
 #define AE1_STRINGIFY(x) AE1_STRINGIFY_(x)
 
+#ifdef AE1_READ_FORM_MISS_HANDLER
+#define AE1_READ_FORM "miss-handler"
+namespace ae1_read {
+// Fills a missed row from the backing store exactly as the C8 overlay does
+// (copy_vector: lane-strided element copy of backing + key * dim).
+struct BackingRow {
+  const V* backing;
+  template <class Tile>
+  __device__ void operator()(const Tile& g, size_t, const K& key, V* row,
+                             size_t dim) const {
+    const V* src = backing + static_cast<size_t>(key) * dim;
+    for (size_t j = g.thread_rank(); j < dim; j += g.size()) row[j] = src[j];
+  }
+};
+}  // namespace ae1_read
+#else
+#define AE1_READ_FORM "backing"
+#endif
+
 #ifdef AE1_DIAGNOSTIC_PHASES
 // Event 0 before the read, 1 after it (stream 0); 2/3 around the D2H on the
 // copy stream; 4 after the upsert (stream 0). Diagnostic builds only.
@@ -105,8 +126,13 @@ extern "C" int epoch_readthrough_constant_return(void* p, size_t n, K* keys,
     auto host_start = std::chrono::steady_clock::now();
 #endif
     AE1_MARK(0, 0);
+#ifdef AE1_READ_FORM_MISS_HANDLER
+    t.AE1_READ_METHOD(n, keys, out, found, constant_score, score_scratch, 0,
+                      false, ae1_read::BackingRow{backing});
+#else
     t.AE1_READ_METHOD(n, keys, backing, out, found, constant_score,
                       score_scratch, 0, false);
+#endif
     AE1_MARK(1, 0);
     CUDA_CHECK(cudaEventRecord(c.output_ready, 0));
     CUDA_CHECK(cudaStreamWaitEvent(c.copy_stream, c.output_ready, 0));
@@ -135,7 +161,8 @@ extern "C" int epoch_readthrough_constant_return(void* p, size_t n, K* keys,
 }
 
 extern "C" const char* epoch_single_service_methods() {
-  return AE1_STRINGIFY(AE1_READ_METHOD) "," AE1_STRINGIFY(AE1_UPSERT_METHOD);
+  return AE1_STRINGIFY(AE1_READ_METHOD) "," AE1_STRINGIFY(
+      AE1_UPSERT_METHOD) ",read_form=" AE1_READ_FORM;
 }
 
 #ifdef AE1_DIAGNOSTIC_PHASES

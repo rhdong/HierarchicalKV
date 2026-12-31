@@ -71,9 +71,14 @@ python3 pipeline/pipeline.py --core <commit> --single-mode overlay \
 - `--single-mode overlay` injects the C8 fused methods (unchanged frozen
   bridge `overlap_constant.cu`). `--single-mode library` builds
   `driver/single_service.cu` against the unmodified core and calls
-  `--library-read-method` (C8 readthrough signature) and
-  `--library-upsert-method`; the nine overlay regressions do not apply there,
-  the pipeline oracle, sanitizers and every per-process gate still do.
+  `--library-read-method` (default `find_and_assign_scores_constant`) and
+  `--library-upsert-method` (default `insert_or_assign`).
+  `--library-read-form miss-handler` (default) passes the backing rows as an
+  `on_miss` functor that copies `backing + key * dim`, like the overlay;
+  `backing` keeps the C8 pointer-argument signature. A dual arm needs a
+  source review of the core (`dual-pool-accounting-<sha>.md`, registered in
+  `driver/domain.py`). The nine overlay regressions do not apply in library
+  mode; the pipeline oracle, sanitizers and every per-process gate still do.
 - `--arm-order` sets the base order; `--order-policy rotate` rotates it by seed
   index and reverses it on odd indices (`alternate` is the original policy).
   The qualification records both; measurement must match them.

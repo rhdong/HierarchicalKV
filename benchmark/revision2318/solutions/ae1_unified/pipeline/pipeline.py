@@ -56,7 +56,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--core", required=True, help="core commit (any rev that resolves to one commit)")
     p.add_argument("--single-mode", choices=("overlay", "library"), default="overlay")
-    p.add_argument("--library-read-method", default="readthrough_and_assign_scores_constant")
+    p.add_argument("--library-read-method", default="find_and_assign_scores_constant")
+    p.add_argument("--library-read-form", choices=("miss-handler", "backing"), default="miss-handler")
     p.add_argument("--library-upsert-method", default="insert_or_assign")
     p.add_argument("--controls", choices=("none", "huge", "strong", "all"), default="huge")
     p.add_argument("--arm-order", default="", help="comma-separated base arm order (default: driver order)")
@@ -91,7 +92,8 @@ def main():
     driver_head = git(HERE, "rev-parse", "HEAD")
     dirty = git(HERE, "status", "--porcelain", "--", str(HERE.parent))
     record = dict(core=core, core_request=a.core, single_mode=a.single_mode,
-                  library_methods=dict(read=a.library_read_method, upsert=a.library_upsert_method)
+                  library_methods=dict(read=a.library_read_method, upsert=a.library_upsert_method,
+                                       read_form=a.library_read_form)
                   if a.single_mode == "library" else None,
                   controls=a.controls, arm_order=a.arm_order or None, order_policy=a.order_policy,
                   reverse_order=a.reverse_order,
@@ -112,6 +114,7 @@ def main():
         identity = json.loads((build / "build.json").read_text())
         assert identity.get("complete") and identity["core_revision"] == core
         assert identity.get("single_mode", "overlay") == a.single_mode
+        assert identity.get("library_methods") == record["library_methods"]
         assert bool(identity.get("diagnostic_module")) == bool(a.diag_workloads)
     else:
         build = work / "build"
@@ -121,6 +124,7 @@ def main():
                "--single-mode", a.single_mode]
         if a.single_mode == "library":
             cmd += ["--library-read-method", a.library_read_method,
+                    "--library-read-form", a.library_read_form,
                     "--library-upsert-method", a.library_upsert_method]
         if a.diag_workloads:
             cmd += ["--diagnostic"]

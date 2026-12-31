@@ -1,0 +1,28 @@
+{
+  "old_revision": "9f0ffc8f8d0e08cde5bc9cd5f58a5989ead645ec",
+  "final_revision": "389c38414b8563b728fcc04d0fc55fd91faf15ed",
+  "service_callgraph_headers_sha256": {
+    "include/merlin_hashtable.cuh": "a5a06cc8471073e23ffb38d36da1803f62d6876273c240616516f83586a74a32",
+    "include/merlin/core_kernels/dual_bucket_lookup.cuh": "69560adb4f0fe2e57a53269e8826e5d7bf1429127789cd1aa47e60b468b73f96",
+    "include/merlin/core_kernels/dual_bucket_upsert.cuh": "ed924737e00a78d0790e00f270fe0e4fb23f17ea0fb0fb0eac4a03f91be646a8",
+    "include/merlin/allocator.cuh": "78e172ad6275c171162ed45a71f73449bf80252d15c2d3fffbffbd0d2fd68505",
+    "include/merlin/memory_pool.cuh": "f25bcb737e56a3e828124a4cafbc9663c8d022af63e3a65b1e02b682c164aaff",
+    "include/merlin/group_lock.cuh": "c12d77929dc2124a2c8dd724f2fde4f16d6ec59fc16389421e7d6dea6e89a1fa",
+    "include/merlin/core_kernels.cuh": "a9bb5ff724215fa8dfc9689abed2375aa9e8c1568a3524f7a6cca384bf95cd04",
+    "include/merlin/types.cuh": "4b171328f3f01ec7db1d678407cc6ebbe2d5e5a18418e302b6d4035aca1a6ccb"
+  },
+  "unchanged_vs_old": [
+    "include/merlin/core_kernels/dual_bucket_lookup.cuh",
+    "include/merlin/core_kernels/dual_bucket_upsert.cuh",
+    "include/merlin/allocator.cuh",
+    "include/merlin/memory_pool.cuh",
+    "include/merlin/group_lock.cuh",
+    "include/merlin/types.cuh"
+  ],
+  "changed_vs_old": [
+    "include/merlin_hashtable.cuh",
+    "include/merlin/core_kernels.cuh"
+  ],
+  "diff_kind": "additions only (git diff 9f0ffc8f 389c3841 has no removed lines)",
+  "reviewed_changes": "see dual-pool-accounting-389c3841.md"
+}

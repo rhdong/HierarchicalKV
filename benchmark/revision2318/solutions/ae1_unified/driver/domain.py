@@ -24,6 +24,12 @@ DUAL_POOL_SOURCE_REVIEWS = {
         "sha256": "ec50e98753a39e5f2111029a49026e25ffe3fcff96bac9171286d73fe8ab43a1",
         "observer": "epoch_metadata_host -> table.size -> get_workspace -> alloc_async",
     },
+    "389c38414b8563b728fcc04d0fc55fd91faf15ed": {
+        "core_revision": "389c38414b8563b728fcc04d0fc55fd91faf15ed",
+        "reference": "ae1_unified/dual-pool-accounting-389c3841.md",
+        "sha256": "a55eb5db90d77a270c6da49e385bd36a7a24416ee2febaf8ff449c59018a342d",
+        "observer": "epoch_metadata_host -> table.size -> get_workspace -> alloc_async",
+    },
 }
 DUAL_POOL_STAGES = ("setup", "after_first_service_before_audit", "after_first_audit")
 

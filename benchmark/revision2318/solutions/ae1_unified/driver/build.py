@@ -75,9 +75,13 @@ def main():
     p.add_argument("--single-mode", choices=("overlay", "library"), default="overlay",
                    help="overlay: inject the C8 fused methods into the core headers (frozen "
                         "overlap_constant.cu bridge); library: call public methods of the unmodified core")
-    p.add_argument("--library-read-method", default="readthrough_and_assign_scores_constant",
-                   help="library mode: HashTable method with the C8 readthrough signature "
-                        "(n, keys, backing, values, founds, constant_score, prepared_scores, stream, unique_key)")
+    p.add_argument("--library-read-method", default="find_and_assign_scores_constant",
+                   help="library mode: HashTable fused read method (constant score)")
+    p.add_argument("--library-read-form", choices=("miss-handler", "backing"), default="miss-handler",
+                   help="miss-handler: (n, keys, values, founds, constant_score, assigned_scores, stream, "
+                        "unique_key, on_miss) with a functor that copies backing + key * dim; backing: the C8 "
+                        "signature (n, keys, backing, values, founds, constant_score, prepared_scores, stream, "
+                        "unique_key)")
     p.add_argument("--library-upsert-method", default="insert_or_assign",
                    help="library mode: HashTable method (n, keys, values, scores, stream, unique_key)")
     p.add_argument("--diagnostic", action="store_true",
@@ -154,7 +158,8 @@ def main():
         for name in (a.library_read_method, a.library_upsert_method):
             if not re.search(r"\b" + re.escape(name) + r"\s*\(", header):
                 p.error("library method absent from the core header: " + name)
-        library_methods = dict(read=a.library_read_method, upsert=a.library_upsert_method)
+        library_methods = dict(read=a.library_read_method, upsert=a.library_upsert_method,
+                               read_form=a.library_read_form)
         changed = []
     # A private vendor snapshot makes later source-tree edits immaterial.
     for name in manifest["huge_source_sha256"]:
@@ -227,7 +232,8 @@ def main():
              "-Xcompiler=-pthread"]
     library_defines = ([] if library_methods is None else
         ["-DAE1_LIBRARY_MODE", "-DAE1_READ_METHOD=" + library_methods["read"],
-         "-DAE1_UPSERT_METHOD=" + library_methods["upsert"]])
+         "-DAE1_UPSERT_METHOD=" + library_methods["upsert"]] +
+        (["-DAE1_READ_FORM_MISS_HANDLER"] if library_methods["read_form"] == "miss-handler" else []))
     modules = [("baseline", "epoch_bridge.cu"),
                         ("core", "epoch_bridge.cu")]
     if a.single_mode == "overlay":
